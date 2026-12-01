@@ -1,0 +1,200 @@
+"""Unified command-line interface for EgressPilot."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from . import __version__
+from .compiler.engine import CompileError, compile_config
+from .failover import controller as failover_controller
+from .failover import diagnostics as failover_diag
+from .failover import runner as failover_runner
+from .probe import dashboard as probe_dashboard
+from .probe import runner as probe_runner
+
+
+def _load_dotenv(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+
+def _cmd_compile(args: argparse.Namespace) -> int:
+    try:
+        summary = compile_config(
+            Path(args.config),
+            dry_run=args.dry_run,
+            verbose=args.verbose,
+        )
+    except CompileError as exc:
+        print(f"[ERROR] {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+    print(
+        f"[summary] base_real={summary.base_real} base_chain_src={summary.base_chain_src} "
+        f"extra_chain_src={summary.extra_chain_src} chain_nodes={summary.chain_nodes} "
+        f"relay_nodes={summary.relay_nodes} egress_groups={summary.egress_groups} "
+        f"total_proxies={summary.total_proxies}"
+    )
+    if summary.github_group:
+        print(f"[group] {summary.github_group} ({summary.github_group_type})")
+    if summary.direct_cidrs:
+        print(f"[summary] direct_ip_rules={summary.direct_cidrs}")
+    if summary.dns_changes:
+        print(f"[dns] {'; '.join(summary.dns_changes)}")
+    if summary.port_change:
+        print(f"[port] {summary.port_change}")
+    if summary.maintenance_changes:
+        print(f"[maintenance] {'; '.join(summary.maintenance_changes)}")
+    if summary.dry_run:
+        print(f"[dry-run] validated without writing ({summary.output_path})")
+    elif summary.output_path:
+        print(f"[ok] wrote {summary.output_path}")
+    return 0
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    mode = "loop"
+    if args.once:
+        mode = "once"
+    elif args.status:
+        mode = "status"
+    elif args.reset:
+        mode = "reset"
+    return probe_runner.run_probe(
+        Path(args.config),
+        mode=mode,
+        dry_run=args.dry_run,
+        interval=args.interval,
+        verbose=args.verbose,
+    )
+
+
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    return probe_dashboard.serve_dashboard(
+        host=args.host,
+        port=args.port,
+        config_path=Path(args.config) if args.config else None,
+        state_dir=Path(args.state_dir) if args.state_dir else None,
+        failover_log_dir=Path(args.failover_log_dir) if args.failover_log_dir else None,
+    )
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    return probe_runner.run_demo(host=args.host, port=args.port, once=args.once)
+
+
+def _cmd_switch(_args: argparse.Namespace) -> int:
+    code, _kind = failover_controller.perform_switch()
+    if code == 0:
+        failover_diag.append_activity("switch_success", "external", 0, 0)
+    else:
+        failover_diag.append_activity("switch_failure", "external", 0, code)
+    return code
+
+
+def _cmd_wrap(args: argparse.Namespace) -> int:
+    argv = list(args.args)
+    if argv[:1] == ["--"]:
+        argv = argv[1:]
+    return failover_runner.wrap_command(args.tool, argv)
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    log_dir = Path(args.log_dir) if args.log_dir else failover_diag.default_log_dir()
+    print(failover_diag.format_status(log_dir))
+    return 0
+
+
+def _cmd_install_shims(args: argparse.Namespace) -> int:
+    actions = failover_runner.install_shims(
+        Path(args.bin_dir).expanduser(),
+        executable=args.executable,
+        uninstall=args.uninstall,
+    )
+    for line in actions:
+        print(line)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="egress-pilot",
+        description="Zero-SPOF multi-hop egress compiler, protocol health probe, and safe CLI failover toolkit",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--env-file", default=".env", help="Optional .env file to load (default: .env)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_compile = sub.add_parser("compile", help="Compile and validate multi-hop chain & selector YAML")
+    p_compile.add_argument("--config", required=True, help="Path to compiler YAML spec")
+    p_compile.add_argument("--dry-run", action="store_true", help="Validate without writing output")
+    p_compile.add_argument("-v", "--verbose", action="store_true")
+    p_compile.set_defaults(func=_cmd_compile)
+
+    p_probe = sub.add_parser("probe", help="Run protocol-level health checks with hysteresis alerting")
+    p_probe.add_argument("--config", required=True, help="Path to targets YAML")
+    p_mode = p_probe.add_mutually_exclusive_group()
+    p_mode.add_argument("--loop", action="store_true", help="Run continuously (default)")
+    p_mode.add_argument("--once", action="store_true", help="Run one round and exit")
+    p_mode.add_argument("--status", action="store_true", help="Print current probe state and exit")
+    p_mode.add_argument("--reset", action="store_true", help="Remove persisted state file and exit")
+    p_probe.add_argument("--dry-run", action="store_true", help="Run once without sending alerts or writing state")
+    p_probe.add_argument("--interval", type=int, default=None, help="Override interval seconds")
+    p_probe.add_argument("-v", "--verbose", action="store_true")
+    p_probe.set_defaults(func=_cmd_probe)
+
+    p_dash = sub.add_parser("dashboard", help="Serve zero-CDN observability dashboard")
+    p_dash.add_argument("--config", default=None, help="Optional targets YAML")
+    p_dash.add_argument("--state-dir", default=None, help="Override probe state directory")
+    p_dash.add_argument("--failover-log-dir", default=None, help="Optional failover log directory")
+    p_dash.add_argument("--host", default="127.0.0.1")
+    p_dash.add_argument("--port", type=int, default=probe_dashboard.DEFAULT_PORT)
+    p_dash.set_defaults(func=_cmd_dashboard)
+
+    p_demo = sub.add_parser("demo", help="Launch self-contained local mock demo + dashboard")
+    p_demo.add_argument("--host", default="127.0.0.1")
+    p_demo.add_argument("--port", type=int, default=probe_dashboard.DEFAULT_PORT)
+    p_demo.add_argument("--once", action="store_true", help="Run seeded probe verification and exit")
+    p_demo.set_defaults(func=_cmd_demo)
+
+    p_switch = sub.add_parser("switch", help="Safely rotate the configured Selector group")
+    p_switch.set_defaults(func=_cmd_switch)
+
+    p_wrap = sub.add_parser("wrap", help="Run git/gh/brew with idempotency-safe failover")
+    p_wrap.add_argument("tool", choices=failover_runner.SHIM_NAMES)
+    p_wrap.add_argument("args", nargs=argparse.REMAINDER)
+    p_wrap.set_defaults(func=_cmd_wrap)
+
+    p_status = sub.add_parser("status", help="Summarize sanitized CLI failover telemetry")
+    p_status.add_argument("--log-dir", default=None)
+    p_status.set_defaults(func=_cmd_status)
+
+    p_shims = sub.add_parser("install-shims", help="Install or uninstall PATH shims for git/gh/brew")
+    p_shims.add_argument("--bin-dir", default="~/.local/bin")
+    p_shims.add_argument("--executable", default=None)
+    p_shims.add_argument("--uninstall", action="store_true")
+    p_shims.set_defaults(func=_cmd_install_shims)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    _load_dotenv(Path(args.env_file))
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

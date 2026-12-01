@@ -1,0 +1,54 @@
+# Declarative probe configuration for egress-pilot.
+# Placeholders like ${ENV_VAR} are resolved from environment variables at runtime.
+
+settings:
+  interval_seconds: 60
+  fail_threshold: 3
+  recover_threshold: 2
+  state_dir: ./state
+  webhook_type: generic   # generic | feishu | slack | discord
+  # Optional: summarize CLI failover activity in the dashboard
+  failover_log_dir: ""
+
+checks:
+  - key: local-proxy
+    name: Local Proxy Port
+    kind: http_proxy
+    proxy: http://127.0.0.1:7897
+    url: http://www.gstatic.com/generate_204
+    expect_status: [204, 200]
+    timeout: 10
+    alert: true
+    hint: "Verify local proxy core is running and listening on mixed-port 7897."
+
+  - key: ai-chain
+    name: End-to-End AI Egress
+    kind: http_proxy
+    proxy: http://127.0.0.1:7897
+    url: https://api.anthropic.com/
+    expect_status: []
+    timeout: 25
+    alert: true
+    hint: "Inspect the AI egress group and rotate transit node if needed."
+
+  - key: static-exit
+    name: Static Exit Direct Probe
+    kind: socks5_http
+    host: static-egress.example.invalid
+    port: 1080
+    username: ${STATIC_EXIT_USER}
+    password: ${STATIC_EXIT_PASS}
+    url: https://api.ipify.org
+    expect_status: [200]
+    timeout: 25
+    alert: false
+    hint: "Direct exit probe is silent-only; check upstream gateway health if end-to-end also fails."
+
+  - key: relay-entry
+    name: Backup Relay TCP
+    kind: tcp
+    host: 198.51.100.10
+    port: 8443
+    timeout: 10
+    alert: false
+    hint: "Check relay service reachability."

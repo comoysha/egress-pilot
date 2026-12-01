@@ -1,0 +1,66 @@
+# Synthetic Clash/Mihomo base profile using placeholder hosts only.
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: warning
+external-controller: 127.0.0.1:9090
+
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  use-hosts: true
+  nameserver:
+    - 198.51.100.53
+  fake-ip-filter:
+    - localhost
+    - '*.local'
+  nameserver-policy:
+    upstream-doh.example.invalid: https://dns.example.invalid/dns-query
+
+proxies:
+  - name: "Traffic Remaining: 100GB"
+    type: ss
+    server: info.example.invalid
+    port: 443
+    cipher: aes-128-gcm
+    password: placeholder-not-a-secret
+  - name: us-west-01
+    type: socks5
+    server: us-west-01.example.invalid
+    port: 1080
+    username: replace-me
+    password: replace-me
+  - name: jp-tokyo-01
+    type: ss
+    server: jp-tokyo-01.example.invalid
+    port: 8388
+    cipher: aes-256-gcm
+    password: replace-me
+  - name: sg-edge-01
+    type: vmess
+    server: sg-edge-01.example.invalid
+    port: 443
+    uuid: 00000000-0000-0000-0000-000000000000
+    alterId: 0
+    cipher: auto
+
+proxy-groups:
+  - name: Auto
+    type: url-test
+    proxies:
+      - us-west-01
+      - jp-tokyo-01
+      - sg-edge-01
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+  - name: AI
+    type: select
+    proxies:
+      - us-west-01
+      - jp-tokyo-01
+      - Auto
+
+rules:
+  - DOMAIN-KEYWORD,github,Auto
+  - MATCH,Auto

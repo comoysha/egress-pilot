@@ -1,0 +1,96 @@
+# Declarative profile compiler spec (synthetic example — safe for public repos).
+inputs:
+  base_airport: base-subscription.example.yaml
+  base_name: example-transit-pool
+  base_chain_source_group: Auto
+  merge_airports: []
+
+residential_socks5:
+  server: static-egress.example.invalid
+  port: 1080
+  username: replace-me
+  password: replace-me
+  udp: true
+
+chain_node_prefix: "StaticChain|"
+
+# Optional self-hosted relay IPs; numeric IPs are auto-injected as DIRECT rules
+# to prevent multi-layer tunnel MTU routing loops.
+relay_nodes:
+  - name: backup-relay-01
+    type: socks5
+    server: 198.51.100.10
+    port: 8443
+    username: replace-me
+    password: replace-me
+
+egress_group:
+  name: Static-Chain
+  type: select
+  prepend_direct: false
+
+rewrite_ai_group:
+  enabled: true
+  group_name: AI
+  ai_type: select
+  point_to_only: Static-Chain
+
+# Keeps the GitHub group as a manual Selector (strips url-test auto-probe fields)
+# so the CLI failover controller can switch nodes safely on demand.
+github_group:
+  enabled: true
+  name: GitHub
+  source_group: Auto
+  type: select
+  url: https://github.com/
+  interval: 300
+
+custom_rules:
+  enabled: true
+  direct_ips:
+    - 203.0.113.0/24
+  extra_rules:
+    - DOMAIN-KEYWORD,github,GitHub
+
+local_proxy_port: 7897
+
+dns_override:
+  enabled: true
+  drop_nameserver_policy: true
+  nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  proxy_server_nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+
+maintenance_overrides:
+  enabled: true
+  hosts:
+    stun.l.google.com: 74.125.250.129
+  find-process-mode: always
+  dns:
+    nameserver-policy:
+      stun.l.google.com:
+        - 223.5.5.5
+        - 119.29.29.29
+    fake-ip-filter-append:
+      - controlplane.tailscale.com
+      - stun.l.google.com
+  prepend_rules:
+    - DOMAIN,controlplane.tailscale.com,DIRECT
+    - AND,((DOMAIN-KEYWORD,stun),(NETWORK,UDP)),DIRECT
+
+output:
+  path: ../local-output/compiled-profile.yaml
+  overwrite: true
+
+options:
+  fake_node_keywords:
+    - "Traffic Remaining"
+    - "Expired"
+    - "剩余流量"
+    - "到期"
+  on_name_conflict: error
+  remove_groups: []
+  auto_direct_vps_ips: true
