@@ -1,6 +1,6 @@
 # EgressPilot
 
-> **零单点多跳出口配置编译器、协议级链路探针看板与幂等安全的 Git/GH/Brew 故障转移工具套件**
+> **面向 AI 与 GitHub 的自动化出口路由与住宅 IP 链式调度工具 + 自愈式代理故障切换套件。**
 
 [系统架构](docs/architecture.md) · [ADR-001: 去单点链式编排](docs/adr-001-chain-without-spof.md) · [ADR-002: 探针降噪与 ACK 状态机](docs/adr-002-probe-noise-reduction.md) · [ADR-003: CLI 幂等容错与并发锁](docs/adr-003-safe-cli-failover.md)
 
