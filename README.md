@@ -20,6 +20,56 @@
 
 ---
 
+## 核心工作流（链式出口 · 协议探针 · 自愈切换）
+
+下图展示了 EgressPilot 从**声明式配置编译**、**双出口路由调度（AI 住宅链式出口 + GitHub 手动 Selector）**到**协议级探针观测**与**CLI 幂等自愈故障切换**的完整闭环：
+
+```mermaid
+flowchart TD
+  subgraph Compile["1. 声明式配置编译 (compiler)"]
+    SubYAML["上游订阅 YAML + compiler.yaml"] --> Compiler["egress-pilot compile<br/>AST 无损编译 · 防环路 DIRECT,no-resolve · 静态校验"]
+    Compiler --> Profile["已编译 Mihomo / Clash 配置"]
+  end
+
+  subgraph Routing["2. 代理核心与双出口路由"]
+    Core["本地代理核心 (Mihomo / Clash / Stash)"]
+    Core -->|"AI 流量 (Static-Chain)"| TransitAI["多区域中转节点池<br/>前跳 dialer-proxy"]
+    TransitAI -->|"链式转发 (去单点 SPOF)"| ResExit["固定住宅 / 静态 SOCKS5 出口"]
+    ResExit --> AIAPI["海外 AI API (固定出口 IP)"]
+
+    Core -->|"GitHub 流量 (纯 Selector 组)"| TransitGH["多区域中转节点池<br/>手动可控 · 剥离 url-test"]
+    TransitGH --> GitHub["GitHub 服务端"]
+  end
+
+  subgraph Probe["3. 协议级探针与健康桥接 (probe)"]
+    Runner["egress-pilot probe<br/>端到端告警探针 + 静默 RFC 1928 SOCKS5 阶段归因"]
+    Runner --> StateMachine["双阈值去抖 (连续失败 3 次 / 恢复 2 次)<br/>Webhook ACK 确认后才推进状态机"]
+    StateMachine --> DashAlert["本地实时看板 (:8793) &<br/>飞书 / Slack / Discord 告警"]
+    StateMachine --> HealthBridge["原子写入 health.json<br/>(unhealthy_nodes)"]
+  end
+
+  subgraph Failover["4. CLI 自愈式故障切换 (failover)"]
+    CLI["git / gh / brew 调用 (PATH shim)"] --> Scope{"语义识别与目标判定<br/>policy + git_probe + brew_tap"}
+    Scope -->|"本地命令 / 非 GitHub"| Passthrough["零开销直通执行"]
+    Scope -->|"GitHub 远程操作"| Exec["执行命令并捕获 stderr<br/>(0600 脱敏诊断落盘)"]
+    Exec --> Result{"执行结果?"}
+    Result -->|"退出码 0"| Done["记录 activity.tsv 并返回"]
+    Result -->|"非 0 失败"| Classify{"错误分类与幂等边界"}
+    Classify -->|"401 / 403 / 429<br/>认证或限流"| StopAuth["立即熔断停止<br/>不切换节点"]
+    Classify -->|"写操作建连后中断<br/>或 clone 目录已存在"| NoReplay["调用控制器切节点后停止<br/>(no_replay，禁止自动重放)"]
+    Classify -->|"幂等读网络异常<br/>或写操作建连前失败"| Controller["安全切换控制器 (controller)<br/>纯 Selector 校验 · flock 5s 锁 · 冷却防震荡"]
+    Controller -->|"切换成功且未超限"| Exec
+  end
+
+  Profile --> Core
+  Core -.->|"http_proxy 端到端探测"| Runner
+  ResExit -.->|"SOCKS5 直测诊断 (alert: false)"| Runner
+  HealthBridge -.->|"优先避开异常节点"| Controller
+  Controller -->|"PUT /proxies/GitHub 旋转节点"| TransitGH
+```
+
+---
+
 ## 3 分钟快速体验（零真实凭据、纯本地离线可跑）
 
 ### 方式一：本地 Python（3.11+）
