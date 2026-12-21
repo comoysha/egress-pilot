@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -21,6 +22,17 @@ from .failover import diagnostics as failover_diag
 from .failover import runner as failover_runner
 from .probe import dashboard as probe_dashboard
 from .probe import runner as probe_runner
+from .sync import (
+    DEFAULT_BACKUPS_DIR,
+    DEFAULT_RAW_DIR,
+    DEFAULT_STORE_FILE,
+    BusyError,
+    NotFoundError,
+    ValidationError,
+    check_all_subscriptions,
+    check_and_apply_subscription,
+    list_subscriptions_payload,
+)
 
 
 def _load_dotenv(path: Path) -> None:
@@ -128,7 +140,108 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
         config_path=Path(args.config) if args.config else None,
         state_dir=Path(args.state_dir) if args.state_dir else None,
         failover_log_dir=Path(args.failover_log_dir) if args.failover_log_dir else None,
+        subscriptions_file=Path(os.path.expanduser(args.subscriptions_file)) if args.subscriptions_file else None,
+        raw_dir=Path(os.path.expanduser(args.raw_dir)) if args.raw_dir else None,
+        compiler_config=Path(os.path.expanduser(args.compiler_config)) if args.compiler_config else None,
     )
+
+
+def _sanitize_subscription_for_cli(item: dict) -> dict:
+    clean = dict(item)
+    url = str(clean.pop("subscription_url", "") or "").strip()
+    clean["has_subscription_url"] = bool(url)
+    return clean
+
+
+def _cmd_sync_list(args: argparse.Namespace) -> int:
+    store_file = Path(os.path.expanduser(args.store)) if args.store else DEFAULT_STORE_FILE
+    raw_dir = Path(os.path.expanduser(args.raw_dir)) if args.raw_dir else DEFAULT_RAW_DIR
+    payload = list_subscriptions_payload(
+        store_file=store_file,
+        raw_dir=raw_dir,
+        interface_override=args.interface,
+    )
+    sanitized = dict(payload)
+    sanitized["subscriptions"] = [_sanitize_subscription_for_cli(s) for s in payload.get("subscriptions", [])]
+
+    if args.as_json:
+        print(json.dumps(sanitized, ensure_ascii=False, indent=2))
+        return 0
+
+    iface = sanitized.get("interface") or f"undetected ({sanitized.get('interface_error') or 'unknown'})"
+    print(f"Physical egress interface: {iface}")
+    subs = sanitized["subscriptions"]
+    if not subs:
+        print(f"No subscriptions configured in {store_file}")
+        return 0
+    for item in subs:
+        lc = item.get("last_check") or {}
+        st = lc.get("status") or "never"
+        enabled = "enabled" if item.get("enabled", True) else "disabled"
+        url_state = "url:set" if item.get("has_subscription_url") else "url:empty"
+        print(f"- {item.get('id')} ({item.get('name')}) [{item.get('role')}, {enabled}, {url_state}] last={st}")
+    return 0
+
+
+def _cmd_sync_check(args: argparse.Namespace) -> int:
+    if not args.sub_id and not args.check_all:
+        print("[ERROR] specify either --id <subscription-id> or --all", file=sys.stderr)
+        return 2
+    store_file = Path(os.path.expanduser(args.store)) if args.store else DEFAULT_STORE_FILE
+    raw_dir = Path(os.path.expanduser(args.raw_dir)) if args.raw_dir else DEFAULT_RAW_DIR
+    backups_dir = Path(os.path.expanduser(args.backups_dir)) if args.backups_dir else DEFAULT_BACKUPS_DIR
+    compiler_config = Path(os.path.expanduser(args.compiler_config)) if args.compiler_config else None
+    mode = "check_only" if args.dry_run else ("force_regenerate" if args.force else "apply")
+
+    try:
+        if args.check_all:
+            result = check_all_subscriptions(
+                mode=mode,
+                store_file=store_file,
+                raw_dir=raw_dir,
+                backups_dir=backups_dir,
+                compiler_config=compiler_config,
+                interface_override=args.interface,
+            )
+            results_list = result.get("results", [])
+        else:
+            result = check_and_apply_subscription(
+                args.sub_id,
+                mode=mode,
+                store_file=store_file,
+                raw_dir=raw_dir,
+                backups_dir=backups_dir,
+                compiler_config=compiler_config,
+                interface_override=args.interface,
+            )
+            results_list = [result]
+    except BusyError as exc:
+        print(f"[BUSY] {exc}", file=sys.stderr)
+        return 3
+    except (NotFoundError, ValidationError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        for r in results_list:
+            diff = r.get("diff") or {}
+            diff_txt = (
+                f" (+{diff.get('added_count', 0)}/-{diff.get('removed_count', 0)}/~{diff.get('changed_count', 0)})"
+                if diff
+                else ""
+            )
+            probe = r.get("probe") or {}
+            probe_txt = (
+                f" probe={probe.get('reachable', 0)}/{probe.get('total', 0)} ({probe.get('bind_mode', 'n/a')})"
+                if probe
+                else ""
+            )
+            print(f"[{r.get('status')}] {r.get('subscription_id')}: {r.get('message', '')}{diff_txt}{probe_txt}")
+
+    has_failure = any(r.get("status") in ("fetch_failed", "suspected_expired") for r in results_list)
+    return 1 if has_failure else 0
 
 
 def _cmd_demo(args: argparse.Namespace) -> int:
@@ -215,9 +328,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash.add_argument("--config", default=None, help="Optional targets YAML")
     p_dash.add_argument("--state-dir", default=None, help="Override probe state directory")
     p_dash.add_argument("--failover-log-dir", default=None, help="Optional failover log directory")
+    p_dash.add_argument("--subscriptions-file", default=None, help="Optional subscriptions metadata JSON path")
+    p_dash.add_argument("--raw-dir", default=None, help="Optional raw subscription YAML directory")
+    p_dash.add_argument("--compiler-config", default=None, help="Optional compiler YAML to recompile on apply")
     p_dash.add_argument("--host", default="127.0.0.1")
     p_dash.add_argument("--port", type=int, default=probe_dashboard.DEFAULT_PORT)
     p_dash.set_defaults(func=_cmd_dashboard)
+
+    p_sync = sub.add_parser(
+        "sync",
+        help="TUN-bypass physical-NIC subscription fetcher, semantic node diff, and safe recompile",
+    )
+    sync_sub = p_sync.add_subparsers(dest="sync_command", required=True)
+
+    p_sync_list = sync_sub.add_parser("list", help="List configured upstream subscriptions")
+    p_sync_list.add_argument("--store", default=None, help="Path to subscriptions metadata JSON")
+    p_sync_list.add_argument("--raw-dir", default=None, help="Directory storing raw subscription YAML files")
+    p_sync_list.add_argument("--interface", default=None, help="Override physical egress network interface")
+    p_sync_list.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output")
+    p_sync_list.set_defaults(func=_cmd_sync_list)
+
+    p_sync_check = sync_sub.add_parser("check", help="Check (and optionally apply/recompile) upstream subscriptions")
+    p_sync_target = p_sync_check.add_mutually_exclusive_group(required=True)
+    p_sync_target.add_argument("--id", dest="sub_id", default=None, help="Subscription ID to check")
+    p_sync_target.add_argument("--all", dest="check_all", action="store_true", help="Check all enabled subscriptions")
+    p_sync_check.add_argument("--store", default=None, help="Path to subscriptions metadata JSON")
+    p_sync_check.add_argument("--raw-dir", default=None, help="Directory storing raw subscription YAML files")
+    p_sync_check.add_argument("--backups-dir", default=None, help="Directory storing raw YAML backups")
+    p_sync_check.add_argument("--compiler-config", default=None, help="Optional compiler YAML to run on apply")
+    p_sync_check.add_argument("--interface", default=None, help="Override physical egress network interface")
+    p_sync_check.add_argument("--dry-run", action="store_true", help="Check only; do not write local files or recompile")
+    p_sync_check.add_argument("--force", action="store_true", help="Force write and recompile even when unchanged")
+    p_sync_check.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output")
+    p_sync_check.set_defaults(func=_cmd_sync_check)
 
     p_demo = sub.add_parser("demo", help="Launch self-contained local mock demo + dashboard")
     p_demo.add_argument("--host", default="127.0.0.1")

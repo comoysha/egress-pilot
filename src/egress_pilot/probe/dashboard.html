@@ -3,20 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
 <title>EgressPilot Observability Dashboard</title>
 <style>
   :root {
     color-scheme: light;
     --page: #f7f7f5; --surface: #ffffff; --ink: #111110; --ink2: #52514e; --muted: #898781;
     --grid: #e6e5df; --axis: #c3c2b7; --border: rgba(17,17,16,0.10);
-    --good: #0ca30c; --critical: #d03b3b; --warn: #d97706; --wash: rgba(17,17,16,0.05);
+    --good: #0ca30c; --critical: #d03b3b; --warn: #d97706; --accent: #2a78d6; --wash: rgba(17,17,16,0.05);
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --page: #0e0e0d; --surface: #181817; --ink: #fafafa; --ink2: #c5c4bc; --muted: #8b8982;
       --grid: #2b2b28; --axis: #3e3e39; --border: rgba(255,255,255,0.10);
-      --good: #22c55e; --critical: #ef4444; --warn: #f59e0b; --wash: rgba(255,255,255,0.07);
+      --good: #22c55e; --critical: #ef4444; --warn: #f59e0b; --accent: #3b82f6; --wash: rgba(255,255,255,0.07);
     }
   }
   * { box-sizing: border-box; }
@@ -30,7 +31,7 @@
     padding: 16px; margin-top: 16px; }
   .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
   .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
-    background: var(--wash); border: 1px solid var(--border); color: var(--ink2); }
+    background: var(--wash); border: 1px solid var(--border); color: var(--ink2); display: inline-flex; align-items: center; }
   .head .updated { color: var(--muted); font-size: 12px; margin-left: auto; }
   .status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
   .pill { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 16px; }
@@ -77,42 +78,195 @@
   .events time { color: var(--ink2); font-variant-numeric: tabular-nums; }
   .empty { color: var(--muted); padding: 20px 0; text-align: center; }
   .err { color: var(--critical); }
+  .hidden { display: none !important; }
+
+  /* Tabs & Mobile-First Subscriptions UI */
+  .tabs { display: flex; gap: 6px; margin-top: 14px; border-bottom: 1px solid var(--border); padding-bottom: 8px; }
+  .tab-btn { min-height: 40px; padding: 6px 16px; border-radius: 8px; font-size: 14px; font-weight: 500;
+    border: 1px solid transparent; color: var(--ink2); background: transparent; cursor: pointer; }
+  .tab-btn[aria-selected="true"] { color: var(--ink); background: var(--wash); border-color: var(--border); font-weight: 600; }
+
+  .sub-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+  .sub-toolbar .iface { color: var(--muted); font-size: 12px; margin-left: auto; }
+  .btn-primary { min-height: 44px; padding: 8px 16px; border-radius: 8px; font-size: 14px; font-weight: 600;
+    background: var(--accent); color: #fff; border: 1px solid var(--accent); cursor: pointer; }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-primary:disabled, .btn-sec:disabled, .btn-danger:disabled { opacity: 0.55; cursor: not-allowed; }
+  .btn-sec { min-height: 44px; padding: 8px 14px; border-radius: 8px; font-size: 14px;
+    background: var(--surface); color: var(--ink); border: 1px solid var(--border); cursor: pointer; }
+  .btn-sec:hover { background: var(--wash); }
+  .btn-danger { min-height: 44px; padding: 8px 14px; border-radius: 8px; font-size: 14px;
+    background: transparent; color: var(--critical); border: 1px solid rgba(208,59,59,0.45); cursor: pointer; }
+  .btn-sm { min-height: 36px; padding: 4px 10px; font-size: 13px; border-radius: 7px; text-decoration: none;
+    display: inline-flex; align-items: center; gap: 4px; color: var(--ink); background: var(--wash);
+    border: 1px solid var(--border); }
+  .btn-sm:hover { filter: brightness(0.96); }
+
+  .sub-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .sub-card-head h3 { font-size: 16px; margin: 0; }
+  .badge-base { color: var(--accent); border-color: rgba(42,120,214,0.35); background: rgba(42,120,214,0.10); }
+  .badge-merge { color: #7a52d6; border-color: rgba(122,82,214,0.35); background: rgba(122,82,214,0.10); }
+  .badge-off { color: var(--muted); }
+  .st-updated { color: var(--good); border-color: rgba(12,163,12,0.35); background: rgba(12,163,12,0.10); }
+  .st-unchanged { color: var(--accent); border-color: rgba(42,120,214,0.35); background: rgba(42,120,214,0.10); }
+  .st-suspected_expired { color: var(--warn); border-color: rgba(217,119,6,0.45); background: rgba(217,119,6,0.14); }
+  .st-fetch_failed { color: var(--critical); border-color: rgba(208,59,59,0.4); background: rgba(208,59,59,0.12); }
+
+  .portal-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .sub-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin-top: 12px; }
+  .sub-metric { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .sub-metric .k { font-size: 11px; color: var(--muted); }
+  .sub-metric .v { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; word-break: break-word; }
+
+  .sub-input-row { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .sub-input-row label { font-size: 12px; color: var(--ink2); }
+  .sub-input { width: 100%; min-height: 44px; padding: 8px 12px; border-radius: 8px; font: inherit;
+    color: var(--ink); background: var(--page); border: 1px solid var(--border); }
+  .sub-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .sub-actions .btn-primary { flex: 1 1 160px; }
+  .sub-actions .btn-sec { flex: 0 1 auto; }
+
+  .sub-report { margin-top: 12px; padding: 12px; border-radius: 8px; background: var(--page);
+    border: 1px solid var(--border); font-size: 13px; }
+  .sub-report .msg { font-weight: 500; margin-top: 6px; }
+  .sub-report .diff-line { margin-top: 6px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+  .sub-report .probe-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+  .sub-report .probe-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px;
+    padding: 5px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--grid); font-size: 12px; }
+  .rtt-ok { color: var(--good); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .rtt-bad { color: var(--critical); font-weight: 600; }
+  .gen-out { margin-top: 8px; padding: 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--grid);
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+  .sub-loading { font-size: 12px; color: var(--accent); margin-top: 8px; }
+  .sub-toast { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-size: 13px;
+    background: var(--surface); border: 1px solid var(--border); }
+  .sub-busy-banner { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-size: 13px;
+    color: var(--warn); background: rgba(217,119,6,0.10); border: 1px solid rgba(217,119,6,0.35); }
+
+  /* Modal */
+  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: flex-end;
+    justify-content: center; z-index: 50; padding: 12px; }
+  @media (min-width: 640px) { .modal-mask { align-items: center; } }
+  .modal { width: 100%; max-width: 520px; max-height: 90vh; overflow-y: auto; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+  .modal h3 { margin: 0 0 12px; font-size: 16px; }
+  .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
+  .field label { font-size: 12px; color: var(--ink2); }
+  .field select, .field input[type="text"], .field input[type="url"] {
+    min-height: 42px; padding: 8px 10px; border-radius: 8px; font: inherit;
+    color: var(--ink); background: var(--page); border: 1px solid var(--border); width: 100%; }
+  .portal-row { display: grid; grid-template-columns: 1fr 1.6fr auto; gap: 6px; margin-bottom: 6px; }
+  .modal-foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+  .modal-foot .btn-danger { margin-right: auto; }
+  .check-inline { display: flex; align-items: center; gap: 8px; font-size: 14px; min-height: 36px; }
+
+  @media (max-width: 520px) {
+    main { padding: 16px 12px 48px; }
+    .head .updated { margin-left: 0; width: 100%; }
+    .sub-toolbar .iface { margin-left: 0; width: 100%; }
+    .portal-row { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
 <main>
   <div class="head">
-    <h1>EgressPilot Probe &amp; Failover Dashboard</h1>
+    <h1>EgressPilot Dashboard</h1>
     <span class="badge" id="modeBadge" style="display:none">DEMO MODE</span>
     <span class="updated" id="updated">Loading...</span>
   </div>
 
-  <section class="card" id="statusCard"></section>
+  <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+    <button class="tab-btn" id="tabBtnMonitor" role="tab" aria-selected="true" data-tab="monitor">Probe &amp; Failover</button>
+    <button class="tab-btn" id="tabBtnSubs" role="tab" aria-selected="false" data-tab="subscriptions">Subscriptions</button>
+  </nav>
 
-  <section class="card">
-    <h2>Daily Failures by Probe</h2>
-    <p class="sub">Each probe round records failure attribution (connect / auth / request / data) and latency.</p>
-    <div class="bar">
-      <div class="legend" id="legend"></div>
-      <div class="ranges" id="ranges"></div>
+  <div id="panelMonitor">
+    <section class="card" id="statusCard"></section>
+
+    <section class="card">
+      <h2>Daily Failures by Probe</h2>
+      <p class="sub">Each probe round records failure attribution (connect / auth / request / data) and latency.</p>
+      <div class="bar">
+        <div class="legend" id="legend"></div>
+        <div class="ranges" id="ranges"></div>
+      </div>
+      <div class="plot" id="plot"></div>
+    </section>
+
+    <section class="card" id="failoverCard"></section>
+    <section class="card logic" id="logic"></section>
+
+    <section class="card">
+      <h2>Daily Breakdown</h2>
+      <p class="sub">"Silent-Only Failures" = diagnostic probes failed while all alert-gating checks succeeded.</p>
+      <div class="scroll" id="table"></div>
+    </section>
+
+    <section class="card">
+      <h2>Recent Alert Transitions</h2>
+      <ul class="events" id="events"></ul>
+    </section>
+  </div>
+
+  <div id="panelSubs" class="hidden">
+    <div class="sub-toolbar">
+      <button class="btn-primary" id="btnAddSub" type="button">+ Add Subscription</button>
+      <button class="btn-sec" id="btnCheckAll" type="button">Check All &amp; Apply</button>
+      <button class="btn-sec" id="btnRefreshSubs" type="button">Refresh</button>
+      <span class="iface" id="subIfaceInfo">Physical NIC: detecting...</span>
     </div>
-    <div class="plot" id="plot"></div>
-  </section>
-
-  <section class="card" id="failoverCard"></section>
-  <section class="card logic" id="logic"></section>
-
-  <section class="card">
-    <h2>Daily Breakdown</h2>
-    <p class="sub">"Silent-Only Failures" = diagnostic probes failed while all alert-gating checks succeeded.</p>
-    <div class="scroll" id="table"></div>
-  </section>
-
-  <section class="card">
-    <h2>Recent Alert Transitions</h2>
-    <ul class="events" id="events"></ul>
-  </section>
+    <div id="subBusyBanner" class="sub-busy-banner hidden">A subscription sync/recompile job is currently running. Concurrent apply requests are locked until it completes.</div>
+    <div id="subToast" class="sub-toast hidden"></div>
+    <div id="subList"></div>
+  </div>
 </main>
+
+<div id="modalMask" class="modal-mask hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+  <div class="modal">
+    <h3 id="modalTitle">Add Upstream Subscription</h3>
+    <form id="subForm">
+      <input type="hidden" id="fId">
+      <div class="field">
+        <label for="fName">Subscription Name *</label>
+        <input type="text" id="fName" required placeholder="e.g. Upstream Backup">
+      </div>
+      <div class="field" id="fRoleWrap">
+        <label for="fRole">Role</label>
+        <select id="fRole">
+          <option value="merge">merge (secondary upstream)</option>
+          <option value="base">base (primary upstream, max 1)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="fYaml">Local Raw YAML Filename</label>
+        <input type="text" id="fYaml" placeholder="Auto-generated if empty, e.g. upstream-backup.yaml">
+      </div>
+      <div class="field">
+        <label for="fSubUrl">Subscription URL</label>
+        <input type="url" id="fSubUrl" placeholder="https://sub.example.invalid/clash">
+      </div>
+      <div class="field">
+        <label for="fUa">User-Agent</label>
+        <input type="text" id="fUa" placeholder="clash-verge/v1.7.7">
+      </div>
+      <div class="field">
+        <label>Portal / Mirror Links (optional)</label>
+        <div id="fPortals"></div>
+        <button type="button" class="btn-sec" id="btnAddPortal" style="min-height:36px;padding:4px 10px;align-self:flex-start;">+ Add Link</button>
+      </div>
+      <label class="check-inline">
+        <input type="checkbox" id="fEnabled" checked>
+        <span>Enabled</span>
+      </label>
+      <div class="modal-foot">
+        <button type="button" class="btn-danger hidden" id="btnDeleteSub">Delete</button>
+        <button type="button" class="btn-sec" id="btnCancelModal">Cancel</button>
+        <button type="submit" class="btn-primary" id="btnSaveSub">Save</button>
+      </div>
+    </form>
+  </div>
+</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -121,10 +275,6 @@ const RANGES = [7, 30, 90];
 let range = 30;
 try { range = Number(localStorage.getItem("ep_range")) || 30; } catch (e) {}
 let data = null;
-
-function colorMap() {
-  return Object.fromEntries((data.series || []).map((se) => [se.key, se.color || "#2a78d6"]));
-}
 
 function addDays(dateStr, n) {
   const d = new Date(dateStr + "T00:00:00Z");
@@ -345,6 +495,365 @@ async function load() {
 }
 load();
 setInterval(load, 60000);
+
+// --------------------------------------------------------------------------- Tabs & Subscriptions UI
+const STATUS_LABELS = {
+  updated: "Updated",
+  unchanged: "Unchanged",
+  suspected_expired: "Suspected Expired",
+  fetch_failed: "Fetch Failed",
+  skipped: "Skipped",
+};
+let subData = { subscriptions: [], interface: null, busy: false, demo: false };
+let busySubIds = new Set();
+let editingSub = null;
+
+function currentTabFromUrl() {
+  const qs = new URLSearchParams(location.search);
+  const hash = (location.hash || "").replace(/^#/, "");
+  if (hash === "subscriptions" || qs.get("tab") === "subscriptions") return "subscriptions";
+  return "monitor";
+}
+
+function setTab(tab, updateHash = true) {
+  const isSubs = tab === "subscriptions";
+  $("tabBtnMonitor").setAttribute("aria-selected", String(!isSubs));
+  $("tabBtnSubs").setAttribute("aria-selected", String(isSubs));
+  $("panelMonitor").classList.toggle("hidden", isSubs);
+  $("panelSubs").classList.toggle("hidden", !isSubs);
+  if (updateHash) {
+    history.replaceState(null, "", isSubs ? "#subscriptions" : "#monitor");
+  }
+  if (isSubs) loadSubscriptions();
+}
+
+$("tabBtnMonitor").onclick = () => setTab("monitor");
+$("tabBtnSubs").onclick = () => setTab("subscriptions");
+window.addEventListener("hashchange", () => setTab(currentTabFromUrl(), false));
+
+function showSubToast(msg, isError = false) {
+  const el = $("subToast");
+  if (!msg) { el.classList.add("hidden"); return; }
+  el.textContent = msg;
+  el.className = "sub-toast" + (isError ? " err" : "");
+}
+
+function formatTraffic(acct) {
+  if (!acct || acct.remaining_gb === undefined) return "—";
+  return `${acct.remaining_gb} GB / ${acct.total_gb} GB`;
+}
+
+function renderReport(r) {
+  if (!r) return "";
+  const st = r.status || "fetch_failed";
+  const label = STATUS_LABELS[st] || st;
+  const bits = [];
+  if (r.is_new_url) bits.push(`<span class="badge st-updated">New URL</span>`);
+  if (r.iface) bits.push(`<span class="badge">NIC ${esc(r.iface)}</span>`);
+  if (r.resolved_ip) bits.push(`<span class="badge">DoH ${esc(r.resolved_ip)}</span>`);
+
+  let diffHtml = "";
+  if (r.diff) {
+    const d = r.diff;
+    diffHtml = `<div class="diff-line">Semantic Node Diff: <b>+${d.added_count}</b> / <b>-${d.removed_count}</b> / <b>~${d.changed_count}</b>`;
+    if (d.added_sample && d.added_sample.length) diffHtml += `<div>Added: ${esc(d.added_sample.slice(0, 4).join(", "))}</div>`;
+    if (d.removed_sample && d.removed_sample.length) diffHtml += `<div>Removed: ${esc(d.removed_sample.slice(0, 4).join(", "))}</div>`;
+    if (d.changed_sample && d.changed_sample.length) {
+      diffHtml += `<div>Changed: ${esc(d.changed_sample.slice(0, 4).map((c) => `${c.name} (${c.fields.join(", ")})`).join("; "))}</div>`;
+    }
+    diffHtml += `</div>`;
+  }
+
+  let probeHtml = "";
+  if (r.probe && Array.isArray(r.probe.samples) && r.probe.samples.length) {
+    const rows = r.probe.samples.map((s) => `
+      <li>
+        <span>${esc(s.name)} <span style="color:var(--muted)">(${esc(s.server)}:${s.port})</span></span>
+        <span class="${s.ok ? "rtt-ok" : "rtt-bad"}">${s.ok ? `${s.rtt_ms} ms` : esc(s.error || "failed")}</span>
+      </li>`).join("");
+    const bm = r.probe.bind_mode ? ` · bind: ${esc(r.probe.bind_mode)}` : "";
+    probeHtml = `<div class="diff-line">Physical-NIC TCP Probe: <b>${r.probe.reachable}/${r.probe.total}</b> reachable${bm}</div><ul class="probe-list">${rows}</ul>`;
+  }
+
+  let compileHtml = "";
+  if (r.compile) {
+    const g = r.compile;
+    const tag = g.ok ? "Config recompiled" : "Compile failed";
+    compileHtml = `<div class="diff-line"><b>${esc(tag)}</b></div>` + (g.output ? `<pre class="gen-out">${esc(g.output)}</pre>` : "");
+  }
+
+  return `
+    <div class="sub-report">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+        <span class="badge st-${esc(st)}">${esc(label)}</span>
+        ${bits.join("")}
+        <span style="margin-left:auto;color:var(--muted);font-size:12px;">${esc(r.checked_at || "")}</span>
+      </div>
+      <div class="msg">${esc(r.message || "")}</div>
+      ${diffHtml}
+      ${probeHtml}
+      ${compileHtml}
+    </div>`;
+}
+
+function renderSubscriptions() {
+  const info = $("subIfaceInfo");
+  if (subData.interface) {
+    const suffix = subData.demo ? "Offline Demo Mock" : "TUN-Bypass Direct";
+    info.textContent = `Physical NIC: ${subData.interface} (${suffix})`;
+  } else {
+    info.textContent = `Physical NIC: ${subData.interface_error || "undetected"}`;
+  }
+
+  const globalBusy = Boolean(subData.busy);
+  $("subBusyBanner").classList.toggle("hidden", !globalBusy);
+  $("btnCheckAll").disabled = globalBusy || busySubIds.size > 0;
+
+  const list = $("subList");
+  const subs = subData.subscriptions || [];
+  if (!subs.length) {
+    list.innerHTML = `<section class="card"><div class="empty">No upstream subscriptions configured yet. Click "+ Add Subscription" to begin.</div></section>`;
+    return;
+  }
+
+  list.innerHTML = subs.map((a) => {
+    const lc = a.last_check || null;
+    const busy = globalBusy || busySubIds.has(a.id);
+    const portals = (a.portal_urls || []).map((p) =>
+      `<a class="btn-sm" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">↗ ${esc(p.label || p.url)}</a>`
+    ).join("");
+    const stBadge = lc ? `<span class="badge st-${esc(lc.status || "")}">${esc(STATUS_LABELS[lc.status] || lc.status)}</span>` : "";
+    const roleBadge = a.role === "base"
+      ? `<span class="badge badge-base">base</span>`
+      : `<span class="badge badge-merge">merge</span>`;
+    const enBadge = a.enabled ? "" : `<span class="badge badge-off">disabled</span>`;
+    const forceBtn = (lc && lc.status === "unchanged")
+      ? `<button class="btn-sec" type="button" data-act="force" data-id="${esc(a.id)}" ${busy ? "disabled" : ""}>Force Recompile</button>`
+      : "";
+
+    return `
+      <section class="card" data-card="${esc(a.id)}">
+        <div class="sub-card-head">
+          <h3>${esc(a.name)}</h3>
+          ${roleBadge}
+          ${enBadge}
+          ${stBadge}
+        </div>
+        ${portals ? `<div class="portal-links">${portals}</div>` : ""}
+        <div class="sub-metrics">
+          <div class="sub-metric"><div class="k">Remaining Traffic</div><div class="v">${esc(formatTraffic(lc && lc.account))}</div></div>
+          <div class="sub-metric"><div class="k">Expiry</div><div class="v">${esc((lc && lc.account && lc.account.expire_date) || "—")}</div></div>
+          <div class="sub-metric"><div class="k">Real Nodes</div><div class="v">${lc && lc.nodes ? `${lc.nodes.real} (${lc.nodes.fake} info)` : "—"}</div></div>
+          <div class="sub-metric"><div class="k">Last Checked</div><div class="v">${esc((lc && lc.checked_at) || "Never")}</div></div>
+        </div>
+        <div class="sub-input-row">
+          <label for="url-${esc(a.id)}">Subscription URL (paste a new URL and click Check &amp; Apply)</label>
+          <input class="sub-input" id="url-${esc(a.id)}" type="url" value="${esc(a.subscription_url || "")}" placeholder="https://sub.example.invalid/clash">
+        </div>
+        <div class="sub-actions">
+          <button class="btn-primary" type="button" data-act="apply" data-id="${esc(a.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing..." : "Check & Apply"}</button>
+          <button class="btn-sec" type="button" data-act="check" data-id="${esc(a.id)}" ${busy ? "disabled" : ""}>Check Only</button>
+          <button class="btn-sec" type="button" data-act="edit" data-id="${esc(a.id)}" ${busy ? "disabled" : ""}>Edit</button>
+          ${forceBtn}
+        </div>
+        ${busy ? `<div class="sub-loading">Fetching directly over physical NIC and probing real TCP RTT...</div>` : ""}
+        ${renderReport(lc)}
+      </section>`;
+  }).join("");
+
+  list.querySelectorAll("button[data-act]").forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.dataset.id;
+      const act = btn.dataset.act;
+      if (act === "apply") runSubCheck(id, "apply");
+      else if (act === "check") runSubCheck(id, "check_only");
+      else if (act === "force") runSubCheck(id, "force_regenerate");
+      else if (act === "edit") openEditModal(id);
+    };
+  });
+}
+
+async function loadSubscriptions() {
+  try {
+    const resp = await fetch("/api/subscriptions", { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    subData = await resp.json();
+    renderSubscriptions();
+  } catch (e) {
+    showSubToast("Failed to load subscriptions: " + e.message, true);
+  }
+}
+
+async function runSubCheck(id, mode) {
+  const input = document.getElementById(`url-${id}`);
+  const subUrl = input ? input.value.trim() : "";
+  busySubIds.add(id);
+  showSubToast("");
+  renderSubscriptions();
+  try {
+    const resp = await fetch(`/api/subscriptions/${encodeURIComponent(id)}/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, subscription_url: subUrl }),
+    });
+    const payload = await resp.json();
+    if (resp.status === 409) {
+      showSubToast(payload.error || "Sync already in progress — please retry shortly.", true);
+    } else if (!resp.ok) {
+      showSubToast(payload.error || `Request failed (HTTP ${resp.status})`, true);
+    } else {
+      showSubToast(`${payload.name || id}: ${payload.message || STATUS_LABELS[payload.status] || payload.status}`);
+    }
+  } catch (e) {
+    showSubToast("Request error: " + e.message, true);
+  } finally {
+    busySubIds.delete(id);
+    await loadSubscriptions();
+  }
+}
+
+$("btnRefreshSubs").onclick = () => loadSubscriptions();
+$("btnCheckAll").onclick = async () => {
+  $("btnCheckAll").disabled = true;
+  showSubToast("Checking all enabled subscriptions...");
+  try {
+    const resp = await fetch("/api/subscriptions/check-all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "apply" }),
+    });
+    const payload = await resp.json();
+    if (!resp.ok) {
+      showSubToast(payload.error || "Batch check failed", true);
+    } else {
+      const sum = (payload.results || []).map((r) => `${r.name}: ${STATUS_LABELS[r.status] || r.status}`).join("; ");
+      showSubToast("Batch check complete: " + (sum || "no eligible subscriptions"));
+    }
+  } catch (e) {
+    showSubToast("Batch request error: " + e.message, true);
+  } finally {
+    $("btnCheckAll").disabled = false;
+    await loadSubscriptions();
+  }
+};
+
+// Modal handlers
+function addPortalRow(label = "", url = "") {
+  const row = document.createElement("div");
+  row.className = "portal-row";
+  row.innerHTML = `
+    <input type="text" class="p-label" placeholder="Label, e.g. Portal" value="${esc(label)}">
+    <input type="url" class="p-url" placeholder="https://portal.example.invalid" value="${esc(url)}">
+    <button type="button" class="btn-sec" style="min-height:42px;padding:4px 10px;">Remove</button>`;
+  row.querySelector("button").onclick = () => row.remove();
+  $("fPortals").appendChild(row);
+}
+
+function openAddModal() {
+  editingSub = null;
+  $("modalTitle").textContent = "Add Upstream Subscription";
+  $("fId").value = "";
+  $("fName").value = "";
+  $("fRole").value = "merge";
+  $("fRoleWrap").classList.remove("hidden");
+  $("fYaml").value = "";
+  $("fSubUrl").value = "";
+  $("fUa").value = "clash-verge/v1.7.7";
+  $("fEnabled").checked = true;
+  $("fPortals").innerHTML = "";
+  addPortalRow();
+  $("btnDeleteSub").classList.add("hidden");
+  $("modalMask").classList.remove("hidden");
+}
+
+function openEditModal(id) {
+  const a = (subData.subscriptions || []).find((x) => x.id === id);
+  if (!a) return;
+  editingSub = a;
+  $("modalTitle").textContent = `Edit Subscription: ${a.name}`;
+  $("fId").value = a.id;
+  $("fName").value = a.name || "";
+  $("fRoleWrap").classList.add("hidden");
+  $("fYaml").value = a.yaml_filename || "";
+  $("fSubUrl").value = a.subscription_url || "";
+  $("fUa").value = a.user_agent || "clash-verge/v1.7.7";
+  $("fEnabled").checked = a.enabled !== false;
+  $("fPortals").innerHTML = "";
+  const portals = a.portal_urls || [];
+  if (portals.length) portals.forEach((p) => addPortalRow(p.label, p.url));
+  else addPortalRow();
+  $("btnDeleteSub").classList.toggle("hidden", a.role === "base");
+  $("modalMask").classList.remove("hidden");
+}
+
+function closeModal() {
+  $("modalMask").classList.add("hidden");
+  editingSub = null;
+}
+
+$("btnAddSub").onclick = openAddModal;
+$("btnAddPortal").onclick = () => addPortalRow();
+$("btnCancelModal").onclick = closeModal;
+$("modalMask").onclick = (ev) => { if (ev.target === $("modalMask")) closeModal(); };
+
+$("btnDeleteSub").onclick = async () => {
+  if (!editingSub) return;
+  if (!confirm(`Delete "${editingSub.name}"? (Local raw YAML file will not be removed.)`)) return;
+  try {
+    const resp = await fetch(`/api/subscriptions/${encodeURIComponent(editingSub.id)}`, { method: "DELETE" });
+    const body = await resp.json();
+    if (!resp.ok) { showSubToast(body.error || "Delete failed", true); return; }
+    closeModal();
+    showSubToast(`Deleted "${editingSub.name}"`);
+    await loadSubscriptions();
+  } catch (e) {
+    showSubToast("Delete error: " + e.message, true);
+  }
+};
+
+$("subForm").onsubmit = async (ev) => {
+  ev.preventDefault();
+  const portals = [];
+  $("fPortals").querySelectorAll(".portal-row").forEach((row) => {
+    const label = row.querySelector(".p-label").value.trim();
+    const url = row.querySelector(".p-url").value.trim();
+    if (url) portals.push({ label: label || url, url });
+  });
+  const body = {
+    name: $("fName").value.trim(),
+    yaml_filename: $("fYaml").value.trim(),
+    subscription_url: $("fSubUrl").value.trim(),
+    user_agent: $("fUa").value.trim() || "clash-verge/v1.7.7",
+    portal_urls: portals,
+    enabled: $("fEnabled").checked,
+  };
+  try {
+    let resp;
+    if (editingSub) {
+      resp = await fetch(`/api/subscriptions/${encodeURIComponent(editingSub.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } else {
+      body.role = $("fRole").value;
+      resp = await fetch("/api/subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    }
+    const resBody = await resp.json();
+    if (!resp.ok) { showSubToast(resBody.error || "Save failed", true); return; }
+    closeModal();
+    showSubToast(editingSub ? `Saved "${body.name}"` : `Added "${body.name}"`);
+    await loadSubscriptions();
+  } catch (e) {
+    showSubToast("Save error: " + e.message, true);
+  }
+};
+
+setTab(currentTabFromUrl(), false);
 </script>
 </body>
 </html>
