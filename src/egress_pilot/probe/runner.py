@@ -252,11 +252,9 @@ class _DemoServers:
             pass
 
 
-def _seed_demo_workspace(root: Path, http_port: int, socks_port: int) -> tuple[Path, Path, Path]:
+def _seed_demo_workspace(root: Path, http_port: int, socks_port: int) -> tuple[Path, Path]:
     state_dir = root / "state"
-    flog_dir = root / "failover-logs"
     state_dir.mkdir(parents=True, exist_ok=True)
-    flog_dir.mkdir(parents=True, exist_ok=True)
 
     cfg_path = root / "targets.demo.yaml"
     cfg_path.write_text(
@@ -265,7 +263,6 @@ def _seed_demo_workspace(root: Path, http_port: int, socks_port: int) -> tuple[P
   fail_threshold: 3
   recover_threshold: 2
   state_dir: {state_dir}
-  failover_log_dir: {flog_dir}
   webhook_type: generic
 
 checks:
@@ -349,20 +346,7 @@ checks:
                 row["ev"] = ev
             lines.append(json.dumps(row))
     rounds_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    # Seed realistic CLI failover telemetry
-    tsv_lines = []
-    for i in range(42):
-        tsv_lines.append(f"2026-12-01T10:00:{i:02d}+08:00\tsuccess\tgit\t1\t0\t100{i}\tdemo{i}")
-    tsv_lines.extend([
-        "2026-12-01T11:01:02+08:00\tnetwork_failure\tgit\t1\t128\t2001\tdemoretry1",
-        "2026-12-01T11:01:03+08:00\tswitch_success\tgit\t1\t0\t2001\tdemoretry1",
-        "2026-12-01T11:01:05+08:00\tsuccess\tgit\t2\t0\t2001\tdemoretry1",
-        "2026-12-01T12:10:00+08:00\tauth_failure\tgh\t1\t4\t2002\tdemoauth1",
-        "2026-12-01T12:20:00+08:00\treplay_skipped\tgit\t1\t128\t2003\tdemowrite1",
-    ])
-    (flog_dir / "2026-12.tsv").write_text("\n".join(tsv_lines) + "\n", encoding="utf-8")
-    return cfg_path, state_dir, flog_dir
+    return cfg_path, state_dir
 
 
 def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -> int:
@@ -373,7 +357,7 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
     try:
         with tempfile.TemporaryDirectory(prefix="egress-pilot-demo-") as tmp:
             root = Path(tmp)
-            cfg_path, state_dir, flog_dir = _seed_demo_workspace(root, servers.http_port, servers.socks_port)
+            cfg_path, state_dir = _seed_demo_workspace(root, servers.http_port, servers.socks_port)
             demo_sync = dashboard.build_demo_sync_service(root / "sync")
             cfg = checks_mod.load_probe_config(cfg_path)
             state_file = state_dir / state_mod.STATE_FILE_NAME
@@ -391,7 +375,6 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
             payload = dashboard.build_payload(
                 config_path=cfg_path,
                 state_dir=state_dir,
-                failover_log_dir=flog_dir,
                 demo_mode=True,
             )
             subs_payload = demo_sync.list_payload()
@@ -404,7 +387,6 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
                             "rounds": payload["status"]["rounds"],
                             "series": [s["key"] for s in payload["series"]],
                             "days": len(payload["days"]),
-                            "failover_rows": payload["failover"].get("total_rows", 0),
                             "subscriptions": len(subs_payload.get("subscriptions", [])),
                         },
                         ensure_ascii=False,
@@ -417,7 +399,6 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
                 port=port,
                 config_path=cfg_path,
                 state_dir=state_dir,
-                failover_log_dir=flog_dir,
                 demo_mode=True,
                 sync_service=demo_sync,
             )

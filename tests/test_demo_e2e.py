@@ -81,7 +81,6 @@ class DemoAndCliE2ETests(unittest.TestCase):
         self.assertTrue(payload["demo"])
         self.assertGreaterEqual(payload["rounds"], 2)
         self.assertEqual(payload["days"], 14)
-        self.assertGreater(payload["failover_rows"], 0)
         self.assertEqual(payload["subscriptions"], 2)
 
     def test_demo_dashboard_subscriptions_api_offline(self) -> None:

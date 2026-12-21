@@ -17,9 +17,6 @@ from .diagnose import (
     format_text_report,
     run_diagnosis,
 )
-from .failover import controller as failover_controller
-from .failover import diagnostics as failover_diag
-from .failover import runner as failover_runner
 from .probe import dashboard as probe_dashboard
 from .probe import runner as probe_runner
 from .sync import (
@@ -139,7 +136,6 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
         port=args.port,
         config_path=Path(args.config) if args.config else None,
         state_dir=Path(args.state_dir) if args.state_dir else None,
-        failover_log_dir=Path(args.failover_log_dir) if args.failover_log_dir else None,
         subscriptions_file=Path(os.path.expanduser(args.subscriptions_file)) if args.subscriptions_file else None,
         raw_dir=Path(os.path.expanduser(args.raw_dir)) if args.raw_dir else None,
         compiler_config=Path(os.path.expanduser(args.compiler_config)) if args.compiler_config else None,
@@ -240,43 +236,10 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return probe_runner.run_demo(host=args.host, port=args.port, once=args.once)
 
 
-def _cmd_switch(_args: argparse.Namespace) -> int:
-    code, _kind = failover_controller.perform_switch()
-    if code == 0:
-        failover_diag.append_activity("switch_success", "external", 0, 0)
-    else:
-        failover_diag.append_activity("switch_failure", "external", 0, code)
-    return code
-
-
-def _cmd_wrap(args: argparse.Namespace) -> int:
-    argv = list(args.args)
-    if argv[:1] == ["--"]:
-        argv = argv[1:]
-    return failover_runner.wrap_command(args.tool, argv)
-
-
-def _cmd_status(args: argparse.Namespace) -> int:
-    log_dir = Path(args.log_dir) if args.log_dir else failover_diag.default_log_dir()
-    print(failover_diag.format_status(log_dir))
-    return 0
-
-
-def _cmd_install_shims(args: argparse.Namespace) -> int:
-    actions = failover_runner.install_shims(
-        Path(args.bin_dir).expanduser(),
-        executable=args.executable,
-        uninstall=args.uninstall,
-    )
-    for line in actions:
-        print(line)
-    return 0
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="egress-pilot",
-        description="Zero-SPOF multi-hop egress compiler, protocol health probe, and safe CLI failover toolkit",
+        description="Zero-SPOF multi-hop egress compiler, TUN-bypass subscription sync, protocol health probe, and read-only triage control plane",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--env-file", default=".env", help="Optional .env file to load (default: .env)")
@@ -319,7 +282,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_dash = sub.add_parser("dashboard", help="Serve zero-CDN observability dashboard")
     p_dash.add_argument("--config", default=None, help="Optional targets YAML")
     p_dash.add_argument("--state-dir", default=None, help="Override probe state directory")
-    p_dash.add_argument("--failover-log-dir", default=None, help="Optional failover log directory")
     p_dash.add_argument("--subscriptions-file", default=None, help="Optional subscriptions metadata JSON path")
     p_dash.add_argument("--raw-dir", default=None, help="Optional raw subscription YAML directory")
     p_dash.add_argument("--compiler-config", default=None, help="Optional compiler YAML to recompile on apply")
@@ -359,24 +321,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--port", type=int, default=probe_dashboard.DEFAULT_PORT)
     p_demo.add_argument("--once", action="store_true", help="Run seeded probe verification and exit")
     p_demo.set_defaults(func=_cmd_demo)
-
-    p_switch = sub.add_parser("switch", help="Safely rotate the configured Selector group")
-    p_switch.set_defaults(func=_cmd_switch)
-
-    p_wrap = sub.add_parser("wrap", help="Run git/gh/brew with idempotency-safe failover")
-    p_wrap.add_argument("tool", choices=failover_runner.SHIM_NAMES)
-    p_wrap.add_argument("args", nargs=argparse.REMAINDER)
-    p_wrap.set_defaults(func=_cmd_wrap)
-
-    p_status = sub.add_parser("status", help="Summarize sanitized CLI failover telemetry")
-    p_status.add_argument("--log-dir", default=None)
-    p_status.set_defaults(func=_cmd_status)
-
-    p_shims = sub.add_parser("install-shims", help="Install or uninstall PATH shims for git/gh/brew")
-    p_shims.add_argument("--bin-dir", default="~/.local/bin")
-    p_shims.add_argument("--executable", default=None)
-    p_shims.add_argument("--uninstall", action="store_true")
-    p_shims.set_defaults(func=_cmd_install_shims)
 
     return parser
 

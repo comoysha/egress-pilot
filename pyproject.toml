@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "egress-pilot"
 version = "2.0.0"
-description = "All-in-one egress routing toolkit for pragmatic AI developers: multi-hop compiler, TUN-bypass subscription sync, protocol probe & zero-CDN dashboard, read-only Agent triage, and safe CLI failover"
+description = "All-in-one egress routing control plane for pragmatic AI developers: multi-hop compiler, TUN-bypass subscription sync, protocol probe & zero-CDN dashboard, and read-only Agent triage"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
 authors = [
   {name = "comoysha"}
 ]
-keywords = ["network", "egress", "proxy", "clash", "mihomo", "observability", "failover", "git"]
+keywords = ["network", "egress", "proxy", "clash", "mihomo", "observability", "diagnostics"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",

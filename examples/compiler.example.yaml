@@ -63,7 +63,8 @@ base_groups:
         pattern: '美国|(?<![A-Za-z])(?:USA|US)(?![A-Za-z])|America|Los Angeles'
 
 # Keeps the GitHub group as a manual Selector (strips url-test auto-probe fields)
-# so the CLI failover controller can switch nodes safely on demand.
+# so users or external CLI resilience tools (e.g. netretry) can switch nodes
+# deterministically without fighting url-test timers.
 github_group:
   enabled: true
   name: GitHub

@@ -7,8 +7,6 @@ settings:
   recover_threshold: 2
   state_dir: ./state
   webhook_type: generic   # generic | feishu | slack | discord
-  # Optional: summarize CLI failover activity in the dashboard
-  failover_log_dir: ""
 
 checks:
   - key: local-proxy
