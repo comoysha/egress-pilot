@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "egress-pilot"
-version = "0.1.0"
-description = "Zero-SPOF multi-hop egress config compiler, protocol-level health probe & dashboard, and idempotency-safe Git/GH/Brew failover toolkit"
+version = "2.0.0"
+description = "All-in-one egress routing toolkit for pragmatic AI developers: multi-hop compiler, TUN-bypass subscription sync, protocol probe & zero-CDN dashboard, read-only Agent triage, and safe CLI failover"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"

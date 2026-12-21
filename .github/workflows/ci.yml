@@ -25,5 +25,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: CLI smoke tests
         run: |
+          egress-pilot --version
           egress-pilot compile --config examples/compiler.example.yaml --dry-run
+          egress-pilot diagnose --doctor --json >/dev/null
+          egress-pilot sync --help >/dev/null
           egress-pilot demo --once
