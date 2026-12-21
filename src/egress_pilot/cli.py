@@ -8,6 +8,14 @@ from pathlib import Path
 
 from . import __version__
 from .compiler.engine import CompileError, compile_config
+from .diagnose import (
+    DEFAULT_CONTROLLER,
+    DEFAULT_PROXY,
+    DEFAULT_TIMEOUT,
+    format_json_report,
+    format_text_report,
+    run_diagnosis,
+)
 from .failover import controller as failover_controller
 from .failover import diagnostics as failover_diag
 from .failover import runner as failover_runner
@@ -35,6 +43,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
             Path(args.config),
             dry_run=args.dry_run,
             verbose=args.verbose,
+            no_reload=args.no_reload,
         )
     except CompileError as exc:
         print(f"[ERROR] {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -46,6 +55,8 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         f"relay_nodes={summary.relay_nodes} egress_groups={summary.egress_groups} "
         f"total_proxies={summary.total_proxies}"
     )
+    if summary.base_group_changes:
+        print(f"[base-groups] {'; '.join(summary.base_group_changes)}")
     if summary.github_group:
         print(f"[group] {summary.github_group} ({summary.github_group_type})")
     if summary.direct_cidrs:
@@ -60,6 +71,36 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         print(f"[dry-run] validated without writing ({summary.output_path})")
     elif summary.output_path:
         print(f"[ok] wrote {summary.output_path}")
+        for action in summary.delivery_actions:
+            print(f"[deliver] {action}")
+    return 0
+
+
+def _cmd_diagnose(args: argparse.Namespace) -> int:
+    if args.timeout <= 0:
+        print("[ERROR] --timeout must be > 0", file=sys.stderr)
+        return 2
+    config_path = Path(os.path.expanduser(args.config)) if args.config else None
+    logs_dir = Path(os.path.expanduser(args.logs_dir)) if args.logs_dir else None
+    try:
+        report = run_diagnosis(
+            target=args.target,
+            doctor=args.doctor,
+            secret=args.secret,
+            controller=args.controller,
+            proxy=args.proxy,
+            config_path=config_path,
+            logs_dir=logs_dir,
+            timeout=args.timeout,
+        )
+    except ValueError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        print(format_json_report(report))
+    else:
+        print(format_text_report(report))
     return 0
 
 
@@ -139,8 +180,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_compile = sub.add_parser("compile", help="Compile and validate multi-hop chain & selector YAML")
     p_compile.add_argument("--config", required=True, help="Path to compiler YAML spec")
     p_compile.add_argument("--dry-run", action="store_true", help="Validate without writing output")
+    p_compile.add_argument("--no-reload", action="store_true", help="Skip optional client reload hooks after delivery")
     p_compile.add_argument("-v", "--verbose", action="store_true")
     p_compile.set_defaults(func=_cmd_compile)
+
+    p_diag = sub.add_parser(
+        "diagnose",
+        help="Read-only full-chain network triage and TUN x Tailscale conflict doctor",
+    )
+    p_diag.add_argument("target", nargs="?", default=None, help="Optional domain or URL to triage")
+    p_diag.add_argument("--doctor", action="store_true", help="Run TUN x Tailscale route and config conflict check")
+    p_diag.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output")
+    p_diag.add_argument("--controller", default=DEFAULT_CONTROLLER, help=f"Controller base URL (default: {DEFAULT_CONTROLLER})")
+    p_diag.add_argument("--proxy", default=DEFAULT_PROXY, help=f"Local proxy URL (default: {DEFAULT_PROXY})")
+    p_diag.add_argument("--secret", default=None, help="Optional Controller Bearer secret")
+    p_diag.add_argument("--config", default=None, help="Optional Clash/Mihomo/Stash config.yaml path")
+    p_diag.add_argument("--logs-dir", default=None, help="Optional client logs directory")
+    p_diag.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help=f"Per-request timeout seconds (default: {DEFAULT_TIMEOUT:g})")
+    p_diag.set_defaults(func=_cmd_diagnose)
 
     p_probe = sub.add_parser("probe", help="Run protocol-level health checks with hysteresis alerting")
     p_probe.add_argument("--config", required=True, help="Path to targets YAML")

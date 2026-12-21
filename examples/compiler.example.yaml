@@ -35,6 +35,33 @@ rewrite_ai_group:
   ai_type: select
   point_to_only: Static-Chain
 
+# Multi-upstream base group orchestration & region url-test groups.
+# Runs before github_group so manual Selector groups inherit cleaned members.
+base_groups:
+  enabled: true
+  strip_fake_nodes: true
+  strip_fake_all_groups: true
+  merge_into_groups:
+    - Auto
+  group_overrides:
+    Auto:
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+      tolerance: 50
+  region_auto_groups:
+    enabled: true
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+    insert_into_groups: []
+    groups:
+      - name: JP-Auto
+        pattern: '日本|(?<![A-Za-z])JP(?![A-Za-z])|Japan|Tokyo|Osaka'
+      - name: SG-Auto
+        pattern: '新加坡|(?<![A-Za-z])SG(?![A-Za-z])|Singapore'
+      - name: US-Auto
+        pattern: '美国|(?<![A-Za-z])(?:USA|US)(?![A-Za-z])|America|Los Angeles'
+
 # Keeps the GitHub group as a manual Selector (strips url-test auto-probe fields)
 # so the CLI failover controller can switch nodes safely on demand.
 github_group:
@@ -67,16 +94,16 @@ dns_override:
 maintenance_overrides:
   enabled: true
   hosts:
-    stun.l.google.com: 74.125.250.129
+    stun.example.invalid: 198.51.100.54
   find-process-mode: always
   dns:
     nameserver-policy:
-      stun.l.google.com:
+      stun.example.invalid:
         - 223.5.5.5
         - 119.29.29.29
     fake-ip-filter-append:
       - controlplane.tailscale.com
-      - stun.l.google.com
+      - stun.example.invalid
   prepend_rules:
     - DOMAIN,controlplane.tailscale.com,DIRECT
     - AND,((DOMAIN-KEYWORD,stun),(NETWORK,UDP)),DIRECT

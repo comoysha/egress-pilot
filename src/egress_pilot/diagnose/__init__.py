@@ -1,0 +1,56 @@
+"""Read-only full-chain network triage and TUN x Tailscale conflict doctor."""
+
+from .doctor import (
+    analyze_tailscale_routes,
+    check_config_tailscale_hygiene,
+    parse_linux_routes,
+    parse_macos_routes,
+    run_doctor,
+)
+from .engine import (
+    DEFAULT_CONTROLLER,
+    DEFAULT_PROXY,
+    DEFAULT_TIMEOUT,
+    build_curl_command,
+    controller_get_json,
+    extract_key_groups,
+    generate_hints,
+    inspect_core_config,
+    inspect_recent_logs,
+    match_rules,
+    normalize_controller_rules,
+    parse_curl_output,
+    parse_target,
+    resolve_proxy_chain,
+    resolve_secret,
+    run_curl_probe,
+    run_diagnosis,
+)
+from .formatter import format_json_report, format_text_report
+
+__all__ = [
+    "DEFAULT_CONTROLLER",
+    "DEFAULT_PROXY",
+    "DEFAULT_TIMEOUT",
+    "analyze_tailscale_routes",
+    "build_curl_command",
+    "check_config_tailscale_hygiene",
+    "controller_get_json",
+    "extract_key_groups",
+    "format_json_report",
+    "format_text_report",
+    "generate_hints",
+    "inspect_core_config",
+    "inspect_recent_logs",
+    "match_rules",
+    "normalize_controller_rules",
+    "parse_curl_output",
+    "parse_linux_routes",
+    "parse_macos_routes",
+    "parse_target",
+    "resolve_proxy_chain",
+    "resolve_secret",
+    "run_curl_probe",
+    "run_diagnosis",
+    "run_doctor",
+]
