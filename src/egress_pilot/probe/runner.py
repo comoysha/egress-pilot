@@ -374,6 +374,7 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
         with tempfile.TemporaryDirectory(prefix="egress-pilot-demo-") as tmp:
             root = Path(tmp)
             cfg_path, state_dir, flog_dir = _seed_demo_workspace(root, servers.http_port, servers.socks_port)
+            demo_sync = dashboard.build_demo_sync_service(root / "sync")
             cfg = checks_mod.load_probe_config(cfg_path)
             state_file = state_dir / state_mod.STATE_FILE_NAME
             st = state_mod.State.load(state_file)
@@ -393,6 +394,7 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
                 failover_log_dir=flog_dir,
                 demo_mode=True,
             )
+            subs_payload = demo_sync.list_payload()
             if once:
                 print(
                     json.dumps(
@@ -403,6 +405,7 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
                             "series": [s["key"] for s in payload["series"]],
                             "days": len(payload["days"]),
                             "failover_rows": payload["failover"].get("total_rows", 0),
+                            "subscriptions": len(subs_payload.get("subscriptions", [])),
                         },
                         ensure_ascii=False,
                         indent=2,
@@ -416,6 +419,7 @@ def run_demo(*, host: str = "127.0.0.1", port: int = 8793, once: bool = False) -
                 state_dir=state_dir,
                 failover_log_dir=flog_dir,
                 demo_mode=True,
+                sync_service=demo_sync,
             )
     finally:
         servers.close()
