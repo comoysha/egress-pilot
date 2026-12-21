@@ -1,76 +1,63 @@
-# EgressPilot
+# EgressPilot v2.0
 
-> **面向 AI 与 GitHub 的自动化出口路由与住宅 IP 链式调度工具 + 自愈式代理故障切换套件。**
+> **面向实用派 AI 开发者的一站式出口路由工具箱**：多上游链式配置编译 · 绕过 TUN 的物理网卡订阅热更新 · 协议级探针与手机端零 CDN 看板 · AI Agent 可直接调用的只读全链路分诊 · CLI 幂等自愈故障切换。
 
-[系统架构](docs/architecture.md) · [ADR-001: 去单点链式编排](docs/adr-001-chain-without-spof.md) · [ADR-002: 探针降噪与 ACK 状态机](docs/adr-002-probe-noise-reduction.md) · [ADR-003: CLI 幂等容错与并发锁](docs/adr-003-safe-cli-failover.md)
-
----
-
-## 为什么做这个项目（问题演进与工程思考）
-
-在日常高频使用海外 AI 服务与 GitHub 协同开发时，最影响效率的往往不是业务逻辑，而是基础设施稳定性。这个项目来源于解决两类典型工程痛点时的逐步演进：
-
-1. **AI API 固定出口的“风控 vs 单点故障 vs 延迟”三角权衡**：
-   - 共享机房 IP 极易触发风控封禁，因此需要固定住宅出口作为终端出口；
-   - 如果直接自建单台 VPS 中转，一旦该机器抖动或断线就成了**单点故障（SPOF）**，且跨区延迟不可控；
-   - 最终演进方案：**复用大规模多区域中转节点池作为前跳（`dialer-proxy`），串联到固定出口**——单条前跳线路失效可随时切换，同时保持最终出口 IP 稳定，成本最低且无单点瓶颈。
-2. **GitHub CLI（`git` / `gh` / `brew`）瞬断导致的研发阻塞与并发风险**：
-   - 普通自动重试脚本无法区分“网络抖动”和“认证失败/429 限流”，更危险的是在 `git push` 或 POST 类 API 写入中断时盲目重放，容易造成状态重复或破坏工作树；
-   - 因此必须在 CLI 入口层建立**读写幂等边界、并发切换锁与安全停止策略**，只旋转手动 `Selector` 组，并把故障阶段和结果沉淀成可观测指标。
+[系统架构](docs/architecture.md) · [ADR-001: 去单点链式编排](docs/adr-001-chain-without-spof.md) · [ADR-002: 探针降噪与 ACK 状态机](docs/adr-002-probe-noise-reduction.md) · [ADR-003: CLI 幂等容错与并发锁](docs/adr-003-safe-cli-failover.md) · [ADR-004: TUN × Tailscale 冲突三层防线](docs/adr-004-tun-tailscale-coexistence.md) · [ADR-005: 多机同步与 iCloud 原子落盘](docs/adr-005-atomic-icloud-delivery.md) · [私有仓回灌 SOP](docs/sync-back-checklist.md)
 
 ---
 
-## 核心工作流（链式出口 · 协议探针 · 自愈切换）
+## 为什么做 EgressPilot v2.0（面向实用派 AI 开发者的 4 个真实痛点）
 
-下图展示了 EgressPilot 从**声明式配置编译**、**双出口路由调度（AI 住宅链式出口 + GitHub 手动 Selector）**到**协议级探针观测**与**CLI 幂等自愈故障切换**的完整闭环：
+日常重度使用海外 AI API、Coding Agent 与 GitHub 协同开发时，最耗时间的往往不是业务代码，而是出口基础设施的隐蔽故障：
+
+1. **固定出口的「风控 vs 单点故障 vs 延迟」三角权衡**：共享机房 IP 易触发风控，单台自建 VPS 中转又成单点故障（SPOF）。通过将多上游中转池声明式编译为 `dialer-proxy` 前跳链 + 地区 `url-test` 自动组 + 固定住宅/静态出口，既保持出口 IP 稳定又消除单点瓶颈。
+2. **TUN 增强模式下「订阅更新死锁」与「Tailscale 单向失联」**：代理全挂时无法走代理拉订阅，而部分代理客户端的 TUN 跳过列表默认包含 `100.64.0.0/10`，会直接把 Tailscale 路由劫持到物理网关 `192.168.x.1`。v2.0 引入物理网卡直连订阅引擎（纯 IP DoH + `IP_BOUND_IF`/`SO_BINDTODEVICE`）与一键 `--doctor` 冲突体检，并支持手机端看板一键更新。
+3. **AI Coding Agent 排障缺「只读结构化视图」**：网络抖动时让 Agent 盲改代理配置或猜日志风险极高。`egress-pilot diagnose --json` 严格只读零副作用、自动绕过环境变量代理直连 Controller、还原规则命中与策略组链、对比代理 vs 直连响应头，让人类与 AI Agent 30 秒内精准定界。
+4. **多终端并发跑 `git` / `gh` / `brew` 时的盲目重放风险**：在 CLI 入口建立读写幂等边界、`401/403/429` 立即熔断、写操作建连后禁重放与 `flock` 并发切换锁，避免多 Agent 并发打架与重复写入。
+
+---
+
+## 5 环闭环工作流（Compile → Sync → Observe → Diagnose → Failover）
 
 ```mermaid
 flowchart TD
-  subgraph Compile["1. 声明式配置编译 (compiler)"]
-    SubYAML["上游订阅 YAML + compiler.yaml"] --> Compiler["egress-pilot compile<br/>AST 无损编译 · 防环路 DIRECT,no-resolve · 静态校验"]
-    Compiler --> Profile["已编译 Mihomo / Clash 配置"]
+  subgraph Compile["1. 声明式配置编译与原子落盘 (compiler)"]
+    SubYAML["多上游订阅 YAML + compiler.yaml"] --> Compiler["egress-pilot compile<br/>AST 无损编译 · base_groups / region_auto_groups<br/>maintenance_overrides 防回归 · NSFileCoordinator 原子落盘"]
+    Compiler --> Profile["已编译 Mihomo / Clash / Stash 配置"]
   end
 
-  subgraph Routing["2. 代理核心与双出口路由"]
-    Core["本地代理核心 (Mihomo / Clash / Stash)"]
-    Core -->|"AI 流量 (Static-Chain)"| TransitAI["多区域中转节点池<br/>前跳 dialer-proxy"]
-    TransitAI -->|"链式转发 (去单点 SPOF)"| ResExit["固定住宅 / 静态 SOCKS5 出口"]
-    ResExit --> AIAPI["海外 AI API (固定出口 IP)"]
-
-    Core -->|"GitHub 流量 (纯 Selector 组)"| TransitGH["多区域中转节点池<br/>手动可控 · 剥离 url-test"]
-    TransitGH --> GitHub["GitHub 服务端"]
+  subgraph Sync["2. TUN-Bypass 订阅热更新引擎 (sync)"]
+    SyncCmd["egress-pilot sync list / check<br/>或手机端看板 Subscriptions Tab"] --> PhysNIC["物理网卡探测（过滤 utun / fake-ip / Tailscale）<br/>纯 IP DoH + curl --noproxy '*' --interface --resolve"]
+    PhysNIC --> NodeDiff["IP_BOUND_IF / SO_BINDTODEVICE 真实 TCP RTT 探活<br/>连接字段级语义 Diff · 四态判定 · 0600 落盘"]
+    NodeDiff -->|"检测到变更并触发重编"| Compiler
   end
 
-  subgraph Probe["3. 协议级探针与健康桥接 (probe)"]
-    Runner["egress-pilot probe<br/>端到端告警探针 + 静默 RFC 1928 SOCKS5 阶段归因"]
-    Runner --> StateMachine["双阈值去抖 (连续失败 3 次 / 恢复 2 次)<br/>Webhook ACK 确认后才推进状态机"]
-    StateMachine --> DashAlert["本地实时看板 (:8793) &<br/>飞书 / Slack / Discord 告警"]
+  subgraph Observe["3. 协议级探针与手机端看板 (probe)"]
+    Runner["egress-pilot probe<br/>端到端告警 + 静默 RFC 1928 SOCKS5 阶段归因"] --> StateMachine["双阈值去抖 (3 失败 / 2 恢复)<br/>Webhook ACK 确认后才推进状态机"]
+    StateMachine --> DashAlert["零 CDN 本地看板 (:8793)<br/>Probe & Failover + 手机端 Subscriptions Tab"]
     StateMachine --> HealthBridge["原子写入 health.json<br/>(unhealthy_nodes)"]
   end
 
-  subgraph Failover["4. CLI 自愈式故障切换 (failover)"]
-    CLI["git / gh / brew 调用 (PATH shim)"] --> Scope{"语义识别与目标判定<br/>policy + git_probe + brew_tap"}
-    Scope -->|"本地命令 / 非 GitHub"| Passthrough["零开销直通执行"]
-    Scope -->|"GitHub 远程操作"| Exec["执行命令并捕获 stderr<br/>(0600 脱敏诊断落盘)"]
-    Exec --> Result{"执行结果?"}
-    Result -->|"退出码 0"| Done["记录 activity.tsv 并返回"]
-    Result -->|"非 0 失败"| Classify{"错误分类与幂等边界"}
-    Classify -->|"401 / 403 / 429<br/>认证或限流"| StopAuth["立即熔断停止<br/>不切换节点"]
-    Classify -->|"写操作建连后中断<br/>或 clone 目录已存在"| NoReplay["调用控制器切节点后停止<br/>(no_replay，禁止自动重放)"]
-    Classify -->|"幂等读网络异常<br/>或写操作建连前失败"| Controller["安全切换控制器 (controller)<br/>纯 Selector 校验 · flock 5s 锁 · 冷却防震荡"]
-    Controller -->|"切换成功且未超限"| Exec
+  subgraph Diagnose["4. AI Agent 就绪只读分诊 (diagnose)"]
+    DiagCLI["egress-pilot diagnose [target] [--doctor] [--json]<br/>严格只读 · 绕代理直连 Controller · 零 Secret 回显"] --> DiagOut["规则命中还原 · 策略组递归展开<br/>代理 vs 直连响应头对比 · TUN × Tailscale 路由体检"]
   end
 
-  Profile --> Core
+  subgraph Failover["5. CLI 幂等自愈故障切换 (failover)"]
+    CLI["git / gh / brew (PATH shim)"] --> Classify{"语义识别与幂等边界<br/>401/403/429 熔断 · 写操作建连后禁重放"}
+    Classify -->|"可安全旋转"| Controller["纯 Selector 校验 · flock 5s 锁 · 冷却防震荡"]
+  end
+
+  Profile --> Core["本地代理核心 (Mihomo / Clash / Stash)"]
   Core -.->|"http_proxy 端到端探测"| Runner
-  ResExit -.->|"SOCKS5 直测诊断 (alert: false)"| Runner
+  Core -.->|"只读查询 /proxies & /rules"| DiagCLI
   HealthBridge -.->|"优先避开异常节点"| Controller
-  Controller -->|"PUT /proxies/GitHub 旋转节点"| TransitGH
+  Controller -->|"PUT /proxies/GitHub"| Core
+  DashAlert -.->|"手机端一键检查/应用订阅"| SyncCmd
 ```
 
 ---
 
-## 3 分钟快速体验（零真实凭据、纯本地离线可跑）
+## 3 分钟快速体验（零真实凭据、100% 本地离线可跑）
 
 ### 方式一：本地 Python（3.11+）
 
@@ -79,13 +66,19 @@ git clone https://github.com/comoysha/egress-pilot.git
 cd egress-pilot
 python3 -m pip install -e .
 
-# 1. 使用脱敏示例验证声明式配置编译与静态校验
+# 1. 验证多上游、地区自动组与 Tailscale/STUN 防回归编译（干跑不落盘）
 egress-pilot compile --config examples/compiler.example.yaml --dry-run
 
-# 2. 启动内置模拟目标服务（Mock HTTP + Mock RFC1928 SOCKS5）验证一轮探针与指标聚合
+# 2. 只读体检本机 TUN × Tailscale 路由冲突（输出 Agent 可直接消费的 JSON）
+egress-pilot diagnose --doctor --json
+
+# 3. 查看 TUN-Bypass 订阅引擎命令入口
+egress-pilot sync --help
+
+# 4. 启动内置离线 Mock 服务（HTTP + RFC1928 SOCKS5 + Mock 订阅源）单轮验活
 egress-pilot demo --once
 
-# 3. 打开本地实时监控看板（http://127.0.0.1:8793）
+# 5. 打开零 CDN 本地实时看板（http://127.0.0.1:8793，含桌面/手机端 Subscriptions Tab）
 egress-pilot demo
 ```
 
@@ -96,24 +89,124 @@ docker compose up --build
 # 浏览器打开 http://127.0.0.1:8793
 ```
 
+### 手机端访问看板与安全边界
+
+- 看板默认仅监听本机回环 `127.0.0.1:8793`；若需在手机上使用「Subscriptions」Tab，推荐通过 **Tailscale 私有网络**（如 `tailscale serve` 或绑定到本机 Tailscale IP：`egress-pilot dashboard --host <your-tailscale-ip> --port 8793`）访问，**切勿直接暴露到公网**。
+- 安全兜底：所有写操作（`POST / PUT / DELETE`）强制校验同源 `Origin/Referer` 与 `Content-Type: application/json`，阻断恶意网页跨站触发；`/api/subscriptions*` 响应均自动脱敏，仅返回掩码域名与 `has_subscription_url`，绝不回传含 token 的订阅原文。
+
 ---
 
-## 核心能力模块
+## 核心能力模块（v2.0 五大模块）
 
 | 模块 | 命令入口 | 核心工程亮点 |
 | --- | --- | --- |
-| **配置编译器 (`compiler`)** | `egress-pilot compile --config ...` | 基于 `ruamel.yaml` 做 AST 无损编译；自动注入前置 IP `DIRECT,no-resolve` 防止多层隧道环路；清理上游不稳定 DoH 策略；静态校验悬空 `dialer-proxy` 与假节点泄露。 |
-| **协议级探针 (`probe`)** | `egress-pilot probe` / `dashboard` / `demo` | 手写 RFC 1928 SOCKS5 握手与 `CONNECT`，将异常精准归因到 `connect / auth / request / data` 阶段；双阈值去抖 + **Webhook ACK 确认后才推进状态机**；零 CDN 自适应深浅色 SVG 看板（含 SLA % 与 P95 延迟）。 |
-| **安全故障转移 (`failover`)** | `egress-pilot wrap` / `switch` / `install-shims` | 解析 `git -C`/`-c`/`insteadOf`/`pushRemote` 与 `gh api -f` 隐式 POST；`401/403/429` 立即熔断；写操作连接建立后禁重放；`flock`（5s 超时）+ 冷却窗口防多终端震荡；结合探针 `health.json` 优先避开异常节点；`0600` 权限脱敏诊断落盘。 |
+| **配置编译器 (`compiler`)** | `egress-pilot compile --config <yaml> [--dry-run] [--no-reload]` | `ruamel.yaml` AST 无损编译；多上游 `base_groups` 合并 + 全局假节点清扫（防空组保护）+ `region_auto_groups` 地区自动测速组；`maintenance_overrides` 防 Tailscale/STUN 规则回归；macOS iCloud `NSFileCoordinator` 原子落盘与跨机 `copy_to` 容错跳过。 |
+| **TUN-Bypass 订阅引擎 (`sync`)** | `egress-pilot sync list [--json]`<br>`egress-pilot sync check --id <id>\|--all [--dry-run] [--force] [--compiler-config <yaml>] [--json]` | 自动探测物理网卡（跳过 `utun`/`awdl`/fake-ip/Tailscale）；纯 IP DoH + `curl --noproxy '*' --interface --resolve` 绕过 TUN 直连拉取；`IP_BOUND_IF`（macOS）/ `SO_BINDTODEVICE`（Linux，无权限自动降级）实测真实 TCP RTT；连接字段级语义 Diff、四态判定（`updated / unchanged / suspected_expired / fetch_failed`）、`0600` 落盘与并发锁。 |
+| **协议探针与手机端看板 (`probe`)** | `egress-pilot probe --config <yaml> [--once\|--loop\|--status\|--reset]`<br>`egress-pilot dashboard [--host 127.0.0.1] [--port 8793] [--subscriptions-file ...] [--compiler-config ...]`<br>`egress-pilot demo [--once]` | 手写 RFC 1928 SOCKS5 握手将异常归因至 `connect / auth / request / data`；双阈值去抖 + Webhook ACK 状态机；零 CDN 自适应深浅色 SVG 看板（含 SLA % / P95 延迟与**手机端友好 Subscriptions Tab**，支持一键检查/应用订阅并联动重编；默认仅监听 `127.0.0.1`，写接口校验同源与 `application/json`，API 脱敏不回传订阅原文）。 |
+| **只读全链路分诊 (`diagnose`)** | `egress-pilot diagnose [<domain\|url>] [--doctor] [--json] [--controller <url>] [--proxy <url>] [--config <yaml>]` | 严格只读零副作用（绝不改配置或切节点）、自动绕过代理环境变量直连 Controller、绝不回显 Secret 明文；规则命中还原 + 策略组递归展开 + 代理 vs 直连响应头与耗时对比 + fake-ip 噪音日志过滤；`--doctor` 一键排查 `100.64.0.0/10` TUN 跳过列表压过 Tailscale 路由的冲突。 |
+| **安全故障转移 (`failover`)** | `egress-pilot wrap <git\|gh\|brew> -- ...`<br>`egress-pilot switch` / `status` / `install-shims` | 解析 `git -C`/`-c`/`insteadOf`/`pushRemote` 与 `gh api -f` 隐式 POST；`401/403/429` 立即熔断；写操作建连后禁重放；`flock`（5s 超时）+ 冷却防多终端震荡；结合 `health.json` 优先避开异常节点；`0600` 脱敏诊断落盘。 |
+
+---
+
+## Agent-Ready 只读分诊示例（`diagnose --doctor` / `--json`）
+
+以下为脱敏后的典型终端输出示例（可直接交由 AI Coding Agent 消费 JSON，快速定位 TUN × Tailscale 路由冲突或单站点分流问题）：
+
+### 1. 人类可读终端报告（检测到 `100.64.0.0/10` 路由冲突示例）
+
+```text
+$ egress-pilot diagnose --doctor --config ~/path/to/profile.yaml
+=== EgressPilot Read-Only Diagnosis ===
+[1. Config]
+  file: ~/path/to/profile.yaml
+  mode=rule  mixed-port=7897  groups=12  rules=184
+
+[2. Policy Groups]
+  Controller: http://127.0.0.1:9090 (OK, proxies=48, auth=env)
+  - AI [Select]: Static-Chain -> StaticChain|JP-01
+  - GitHub [Select]: HK-01
+
+[Doctor: TUN x Tailscale]
+  status: issue_detected (platform=darwin)
+  route check: conflict
+    - Route 100.64.0.0/10 points to gateway=192.168.x.1 via interface=en0
+      (likely injected by proxy TUN skip-list, overriding Tailscale utun/tailscale0).
+  config check: ok
+
+[Hints]
+  * Remove 100.64.0.0/10 from your proxy client's TUN skip-proxy / bypass-route list
+    so Tailscale's utun/tailscale0 owns 100.64.0.0/10.
+```
+
+### 2. AI Agent 可直接消费的稳定 JSON Schema（`--doctor --json`）
+
+```json
+{
+  "schema_version": "1.0",
+  "read_only": true,
+  "controller": {
+    "url": "http://127.0.0.1:9090",
+    "ok": true,
+    "secret_source": "env",
+    "error": null,
+    "total_proxies": 48
+  },
+  "doctor": {
+    "status": "ok",
+    "platform": "darwin",
+    "route_check": {
+      "platform": "darwin",
+      "status": "ok",
+      "tailscale_routes": [
+        {
+          "destination": "100.64/10",
+          "cidr": "100.64.0.0/10",
+          "gateway": "link#15",
+          "flags": "USc",
+          "interface": "utun0"
+        },
+        {
+          "destination": "100.x.y.z",
+          "cidr": "100.x.y.z/32",
+          "gateway": "100.x.y.z",
+          "flags": "UH",
+          "interface": "utun0"
+        }
+      ],
+      "conflicting_routes": []
+    },
+    "config_check": {
+      "status": "ok",
+      "has_fake_ip_filter": true,
+      "has_direct_rule": true,
+      "missing_items": []
+    },
+    "issues": [],
+    "recommendations": []
+  }
+}
+```
 
 ---
 
 ## 脱敏生产运行基线
 
-从私有日常运维环境蒸馏出本仓库前，底层核心子系统已连续稳定运行：
+从私有生产运维环境持续演进并脱敏蒸馏至本仓库前，底层核心子系统已累计稳定运行：
 
-- **链路探针与降噪**：连续运行 **50,985 轮**（约 52 天），共捕获 **4,132 次** 单项失败（其中旁路直测占 2,913 次），经由“端到端告警分层 + 连续失败/恢复双阈值去抖”，最终精准收敛为 **46 次** 状态跳变通知；在一段真实 2 天故障回放中（直测失败 111 次但 69 次端到端实际正常），误报次数从 **8 次降为 1 次**。
-- **CLI 安全故障转移**：连续 22 天真实开发与多 Agent 协作调用记录中，累计 **58,347 次** 零额外开销直通成功、**1,711 次** Selector 节点切换 **0 失败**，同时精准拦截限流与非幂等写入重放。
+- **链路探针与降噪（71 天 / 72,323 轮）**：连续运行 **71 天**、累计 **72,323 轮** 协议级探测，共捕获 **6,773 次** 单项异常——其中 **5,019 次** 为旁路直测路径抖动，真正影响端到端 AI 链路的仅 **768 次**；经由「端到端告警分层 + 双阈值去抖 + ACK 状态机」收敛后，极大消除半夜误报，在一段真实 2 天故障回放中（直测失败 111 次、69 次端到端正常）将误报从 **8 次压降至 1 次**。
+- **CLI 安全故障转移**：连续 22 天真实开发与多 Agent 协作调用记录中，累计 **58,347 次** 零额外开销直通成功、**1,711 次** Selector 节点切换 **0 失败**，精准拦截限流与非幂等写入重放。
+
+---
+
+## 本地校验与贡献指南
+
+外部贡献者克隆仓库后无需任何私有凭据，一条命令即可跑完单测、静态隐私守卫与全部 CLI smoke checks：
+
+```bash
+bash scripts/dev/checks.sh
+```
+
+从私有运维环境向公开仓同步新特性时，请遵循 [私有仓 → 公开仓定期脱敏回灌核对清单](docs/sync-back-checklist.md)。
 
 ---
 

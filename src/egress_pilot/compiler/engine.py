@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import ipaddress
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,8 +14,51 @@ import yaml as pyyaml
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
+from .delivery import DeliveryError, deliver_output
+
 _URLTEST_ONLY_FIELDS = ("url", "interval", "tolerance", "lazy", "expected-status")
 _DEFAULT_FAKE_KEYWORDS = ("Traffic Remaining", "Expired", "剩余流量", "到期")
+_BASE_GROUP_OVERRIDE_KEYS = ("url", "interval", "tolerance")
+_BASE_GROUP_PROBE_TYPES = {"url-test", "fallback"}
+
+DEFAULT_REGION_AUTO_URL = "https://www.gstatic.com/generate_204"
+DEFAULT_REGION_AUTO_INTERVAL = 300
+DEFAULT_REGION_AUTO_TOLERANCE = 50
+DEFAULT_REGION_AUTO_INSERT_AFTER: tuple[str, ...] = (
+    "Proxy",
+    "Auto",
+    "Fallback",
+    "DIRECT",
+    "🔰 节点选择",
+    "♻️ 自动选择",
+    "🎯 全球直连",
+    "⚙️ 故障转移",
+)
+DEFAULT_REGION_AUTO_GROUPS: tuple[dict[str, str], ...] = (
+    {
+        "name": "JP-Auto",
+        "pattern": r"日本|(?<![A-Za-z])JP(?![A-Za-z])|Japan|🇯🇵|Tokyo|Osaka",
+    },
+    {
+        "name": "SG-Auto",
+        "pattern": r"新加坡|狮城|(?<![A-Za-z])SG(?![A-Za-z])|Singapore|🇸🇬",
+    },
+    {
+        "name": "US-Auto",
+        "pattern": r"美国|(?<![A-Za-z])(?:USA|US)(?![A-Za-z])|America|🇺🇸|Los Angeles|San Jose|Seattle|Phoenix",
+    },
+)
+_REGION_AUTO_TOP_KEYS = {
+    "enabled",
+    "url",
+    "interval",
+    "tolerance",
+    "groups",
+    "extra_shortcut_groups",
+    "insert_into_groups",
+    "insert_after",
+}
+_REGION_AUTO_ITEM_KEYS = {"name", "pattern", "keywords", "url", "interval", "tolerance"}
 
 
 class CompileError(Exception):
@@ -44,6 +88,7 @@ class CompileSummary:
     relay_nodes: int
     total_proxies: int
     egress_groups: list[str]
+    base_group_changes: list[str] = dataclasses.field(default_factory=list)
     github_group: str | None = None
     github_group_type: str | None = None
     direct_cidrs: list[str] = dataclasses.field(default_factory=list)
@@ -51,6 +96,7 @@ class CompileSummary:
     port_change: str = ""
     maintenance_changes: list[str] = dataclasses.field(default_factory=list)
     removed_stats: dict[str, int] = dataclasses.field(default_factory=dict)
+    delivery_actions: list[str] = dataclasses.field(default_factory=list)
     output_path: str = ""
     dry_run: bool = False
 
@@ -176,6 +222,25 @@ def _relay_nodes_cfg(cfg: dict[str, Any]) -> list[dict[str, Any]]:
     return list(cfg.get("relay_nodes") or cfg.get("vps_nodes") or [])
 
 
+def _configured_region_group_names(cfg: dict[str, Any]) -> list[str]:
+    bg = cfg.get("base_groups")
+    if not isinstance(bg, dict) or bg.get("enabled") is not True:
+        return []
+    rag = bg.get("region_auto_groups")
+    if not isinstance(rag, dict) or rag.get("enabled") is not True:
+        return []
+    raw_groups = rag.get("groups")
+    if raw_groups is None:
+        return [g["name"] for g in DEFAULT_REGION_AUTO_GROUPS]
+    if not isinstance(raw_groups, list):
+        return []
+    return [
+        g["name"].strip()
+        for g in raw_groups
+        if isinstance(g, dict) and isinstance(g.get("name"), str) and g["name"].strip()
+    ]
+
+
 def managed_group_names(cfg: dict[str, Any]) -> list[str]:
     """Return group names owned by this compiler for idempotent cleanup."""
     rg = _egress_group_cfg(cfg)
@@ -193,7 +258,408 @@ def managed_group_names(cfg: dict[str, Any]) -> list[str]:
     github_cfg = cfg.get("github_group", {}) or {}
     if github_cfg.get("enabled") and github_cfg.get("name"):
         names.append(github_cfg["name"])
+    for rname in _configured_region_group_names(cfg):
+        if rname not in names:
+            names.append(rname)
     return names
+
+
+def _validate_probe_fields(
+    spec: dict[str, Any],
+    label: str,
+    *,
+    allow_defaults: bool = False,
+) -> dict[str, Any]:
+    clean: dict[str, Any] = {}
+    if "url" in spec and spec["url"] is not None:
+        url_val = spec["url"]
+        if not isinstance(url_val, str) or not url_val.strip():
+            raise CompileError(f"{label}.url must be a non-empty string")
+        clean["url"] = url_val.strip()
+    elif "url" in spec and not allow_defaults:
+        raise CompileError(f"{label}.url must be a non-empty string")
+    if "interval" in spec and spec["interval"] is not None:
+        iv = spec["interval"]
+        if isinstance(iv, bool) or not isinstance(iv, int) or iv <= 0:
+            raise CompileError(f"{label}.interval must be a positive integer")
+        clean["interval"] = iv
+    elif "interval" in spec and not allow_defaults:
+        raise CompileError(f"{label}.interval must be a positive integer")
+    if "tolerance" in spec and spec["tolerance"] is not None:
+        tol = spec["tolerance"]
+        if isinstance(tol, bool) or not isinstance(tol, int) or tol < 0:
+            raise CompileError(f"{label}.tolerance must be a non-negative integer")
+        clean["tolerance"] = tol
+    elif "tolerance" in spec and not allow_defaults:
+        raise CompileError(f"{label}.tolerance must be a non-negative integer")
+    return clean
+
+
+def _validate_nonempty_str_list(raw: Any, label: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise CompileError(f"{label} must be a list")
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise CompileError(f"{label} items must be non-empty strings")
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def apply_base_groups(
+    base: CommentedMap,
+    cfg: dict[str, Any],
+    merged_proxy_names: list[str],
+    fake_keywords: list[str],
+) -> list[str]:
+    """Enhance base proxy groups with multi-upstream merge, fake-node cleanup, overrides, and region url-test groups."""
+    opts = cfg.get("base_groups")
+    if opts is None:
+        return []
+    if not isinstance(opts, dict):
+        raise CompileError("base_groups must be a mapping")
+    enabled = opts.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise CompileError("base_groups.enabled must be a boolean")
+    if not enabled:
+        return []
+
+    strip_fake = opts.get("strip_fake_nodes", True)
+    if not isinstance(strip_fake, bool):
+        raise CompileError("base_groups.strip_fake_nodes must be a boolean")
+
+    strip_fake_all = opts.get("strip_fake_all_groups", False)
+    if not isinstance(strip_fake_all, bool):
+        raise CompileError("base_groups.strip_fake_all_groups must be a boolean")
+
+    targets = _validate_nonempty_str_list(
+        opts.get("merge_into_groups", []),
+        "base_groups.merge_into_groups",
+    )
+
+    raw_overrides = opts.get("group_overrides", {})
+    if raw_overrides is None:
+        raw_overrides = {}
+    if not isinstance(raw_overrides, dict):
+        raise CompileError("base_groups.group_overrides must be a mapping")
+
+    validated_overrides: dict[str, dict[str, Any]] = {}
+    for gname, spec in raw_overrides.items():
+        if not isinstance(gname, str) or not gname.strip():
+            raise CompileError("base_groups.group_overrides keys must be non-empty strings")
+        if not isinstance(spec, dict):
+            raise CompileError(f"base_groups.group_overrides[{gname}] must be a mapping")
+        unknown_keys = set(spec.keys()) - set(_BASE_GROUP_OVERRIDE_KEYS)
+        if unknown_keys:
+            raise CompileError(
+                f"base_groups.group_overrides[{gname}] has unsupported keys: {sorted(unknown_keys)}"
+            )
+        validated_overrides[gname] = _validate_probe_fields(
+            spec,
+            f"base_groups.group_overrides[{gname}]",
+        )
+
+    rag_raw = opts.get("region_auto_groups")
+    rag_plan: dict[str, Any] | None = None
+    if rag_raw is not None:
+        if not isinstance(rag_raw, dict):
+            raise CompileError("base_groups.region_auto_groups must be a mapping")
+        unknown_rag_keys = set(rag_raw.keys()) - _REGION_AUTO_TOP_KEYS
+        if unknown_rag_keys:
+            raise CompileError(
+                f"base_groups.region_auto_groups has unsupported keys: {sorted(unknown_rag_keys)}"
+            )
+        rag_enabled = rag_raw.get("enabled", False)
+        if not isinstance(rag_enabled, bool):
+            raise CompileError("base_groups.region_auto_groups.enabled must be a boolean")
+        if rag_enabled:
+            top_probe = _validate_probe_fields(
+                rag_raw,
+                "base_groups.region_auto_groups",
+                allow_defaults=True,
+            )
+            default_url = top_probe.get("url", DEFAULT_REGION_AUTO_URL)
+            default_interval = top_probe.get("interval", DEFAULT_REGION_AUTO_INTERVAL)
+            default_tolerance = top_probe.get("tolerance", DEFAULT_REGION_AUTO_TOLERANCE)
+
+            raw_region_items = rag_raw.get("groups")
+            if raw_region_items is None:
+                raw_region_items = [dict(g) for g in DEFAULT_REGION_AUTO_GROUPS]
+            elif not isinstance(raw_region_items, list):
+                raise CompileError("base_groups.region_auto_groups.groups must be a list")
+
+            validated_regions: list[dict[str, Any]] = []
+            seen_region_names: set[str] = set()
+            for idx, item in enumerate(raw_region_items):
+                item_label = f"base_groups.region_auto_groups.groups[{idx}]"
+                if not isinstance(item, dict):
+                    raise CompileError(f"{item_label} must be a mapping")
+                unknown_item_keys = set(item.keys()) - _REGION_AUTO_ITEM_KEYS
+                if unknown_item_keys:
+                    raise CompileError(
+                        f"{item_label} has unsupported keys: {sorted(unknown_item_keys)}"
+                    )
+                rname = item.get("name")
+                if not isinstance(rname, str) or not rname.strip():
+                    raise CompileError(f"{item_label}.name must be a non-empty string")
+                rname = rname.strip()
+                if rname in seen_region_names:
+                    raise CompileError(f"base_groups.region_auto_groups.groups duplicate name: {rname}")
+                seen_region_names.add(rname)
+
+                compiled_pat: re.Pattern[str] | None = None
+                if "pattern" in item and item["pattern"] is not None:
+                    pat_val = item["pattern"]
+                    if not isinstance(pat_val, str) or not pat_val.strip():
+                        raise CompileError(f"{item_label}.pattern must be a non-empty string")
+                    try:
+                        compiled_pat = re.compile(pat_val, re.IGNORECASE)
+                    except re.error as exc:
+                        raise CompileError(f"{item_label}.pattern invalid regex ({pat_val}): {exc}") from exc
+
+                keywords_val: list[str] = []
+                if "keywords" in item and item["keywords"] is not None:
+                    keywords_val = _validate_nonempty_str_list(item["keywords"], f"{item_label}.keywords")
+                    if not keywords_val:
+                        raise CompileError(f"{item_label}.keywords must not be empty")
+
+                if compiled_pat is None and not keywords_val:
+                    raise CompileError(f"{item_label} must specify pattern or keywords")
+
+                item_probe = _validate_probe_fields(item, item_label, allow_defaults=True)
+                validated_regions.append({
+                    "name": rname,
+                    "pattern": compiled_pat,
+                    "keywords": [k.lower() for k in keywords_val],
+                    "url": item_probe.get("url", default_url),
+                    "interval": item_probe.get("interval", default_interval),
+                    "tolerance": item_probe.get("tolerance", default_tolerance),
+                })
+
+            extra_shortcuts = _validate_nonempty_str_list(
+                rag_raw.get("extra_shortcut_groups", []),
+                "base_groups.region_auto_groups.extra_shortcut_groups",
+            )
+            insert_targets = _validate_nonempty_str_list(
+                rag_raw.get("insert_into_groups", []),
+                "base_groups.region_auto_groups.insert_into_groups",
+            )
+            raw_insert_after = rag_raw.get("insert_after")
+            if raw_insert_after is None:
+                insert_after = list(DEFAULT_REGION_AUTO_INSERT_AFTER)
+            else:
+                insert_after = _validate_nonempty_str_list(
+                    raw_insert_after,
+                    "base_groups.region_auto_groups.insert_after",
+                )
+
+            rag_plan = {
+                "regions": validated_regions,
+                "extra_shortcuts": extra_shortcuts,
+                "insert_targets": insert_targets,
+                "insert_after": set(insert_after),
+            }
+
+    groups = base.get("proxy-groups", []) or []
+    group_by_name = {
+        str(g.get("name")): g
+        for g in groups
+        if isinstance(g, dict) and g.get("name") is not None
+    }
+
+    for gname in targets:
+        if gname not in group_by_name:
+            raise CompileError(f"base_groups.merge_into_groups: proxy-group not found: {gname}")
+    for gname in validated_overrides:
+        if gname not in group_by_name:
+            raise CompileError(f"base_groups.group_overrides: proxy-group not found: {gname}")
+        gtype = str(group_by_name[gname].get("type") or "").strip().lower()
+        if gtype not in _BASE_GROUP_PROBE_TYPES:
+            raise CompileError(
+                f"base_groups.group_overrides[{gname}] only supports url-test/fallback, got: {gtype}"
+            )
+    if rag_plan is not None:
+        for gname in rag_plan["insert_targets"]:
+            if gname not in group_by_name:
+                raise CompileError(
+                    f"base_groups.region_auto_groups.insert_into_groups: proxy-group not found: {gname}"
+                )
+
+    summaries: list[str] = []
+    cleaned_groups: set[str] = set()
+
+    for gname in targets:
+        grp = group_by_name[gname]
+        orig_members = list(grp.get("proxies") or [])
+        new_members: list[str] = []
+        seen: set[str] = set()
+        removed_fake = 0
+        for m in orig_members:
+            s = str(m)
+            if strip_fake and is_fake_name(s, fake_keywords):
+                removed_fake += 1
+                continue
+            if s not in seen:
+                seen.add(s)
+                new_members.append(s)
+        added = 0
+        for name in merged_proxy_names:
+            s = str(name)
+            if strip_fake and is_fake_name(s, fake_keywords):
+                continue
+            if s not in seen:
+                seen.add(s)
+                new_members.append(s)
+                added += 1
+        grp["proxies"] = new_members
+        cleaned_groups.add(gname)
+        summaries.append(
+            f"{gname}: members={len(new_members)} (removed_fake={removed_fake}, added={added})"
+        )
+
+    for gname, spec in validated_overrides.items():
+        grp = group_by_name[gname]
+        gtype = str(grp.get("type") or "").strip().lower()
+        applied: list[str] = []
+        if "url" in spec:
+            grp["url"] = spec["url"]
+            applied.append(f"url={spec['url']}")
+        if "interval" in spec:
+            grp["interval"] = spec["interval"]
+            applied.append(f"interval={spec['interval']}")
+        if "tolerance" in spec and gtype == "url-test":
+            grp["tolerance"] = spec["tolerance"]
+            applied.append(f"tolerance={spec['tolerance']}")
+        if applied:
+            summaries.append(f"{gname} ({gtype}): {', '.join(applied)}")
+
+    if rag_plan is not None:
+        chain_prefix = str(cfg.get("chain_node_prefix") or "")
+        relay_name_set = {
+            str(n.get("name"))
+            for n in _relay_nodes_cfg(cfg)
+            if isinstance(n, dict) and n.get("name")
+        }
+        candidate_real_nodes: list[str] = []
+        seen_candidates: set[str] = set()
+        for p in base.get("proxies", []) or []:
+            if not isinstance(p, dict) or not p.get("name"):
+                continue
+            nm = str(p["name"])
+            if is_fake_name(nm, fake_keywords):
+                continue
+            if chain_prefix and nm.startswith(chain_prefix):
+                continue
+            if nm in relay_name_set:
+                continue
+            if nm not in seen_candidates:
+                seen_candidates.add(nm)
+                candidate_real_nodes.append(nm)
+        for nm in merged_proxy_names:
+            s = str(nm)
+            if not s or is_fake_name(s, fake_keywords):
+                continue
+            if chain_prefix and s.startswith(chain_prefix):
+                continue
+            if s in relay_name_set:
+                continue
+            if s not in seen_candidates:
+                seen_candidates.add(s)
+                candidate_real_nodes.append(s)
+
+        created_region_names: list[str] = []
+        skipped_region_names: set[str] = set()
+        for spec in rag_plan["regions"]:
+            rname = spec["name"]
+            pat = spec["pattern"]
+            kws = spec["keywords"]
+            matched: list[str] = []
+            for nm in candidate_real_nodes:
+                if (pat is not None and pat.search(nm)) or (
+                    kws and any(kw in nm.lower() for kw in kws)
+                ):
+                    matched.append(nm)
+            if not matched:
+                skipped_region_names.add(rname)
+                summaries.append(f"{rname}: skipped (0 matched nodes)")
+                continue
+            rgrp = {
+                "name": rname,
+                "type": "url-test",
+                "url": spec["url"],
+                "interval": spec["interval"],
+                "tolerance": spec["tolerance"],
+                "proxies": matched,
+            }
+            upsert_group(base, rgrp)
+            group_by_name[rname] = rgrp
+            cleaned_groups.add(rname)
+            created_region_names.append(rname)
+            summaries.append(
+                f"{rname} (url-test): members={len(matched)}, "
+                f"interval={spec['interval']}, tolerance={spec['tolerance']}"
+            )
+
+        shortcuts: list[str] = list(created_region_names)
+        for extra in rag_plan["extra_shortcuts"]:
+            if extra in group_by_name and extra not in shortcuts:
+                shortcuts.append(extra)
+
+        insert_after_set = rag_plan["insert_after"]
+        for gname in rag_plan["insert_targets"]:
+            grp = group_by_name[gname]
+            orig_members = list(grp.get("proxies") or [])
+            cleaned: list[str] = []
+            cleaned_set: set[str] = set()
+            removed_fake = 0
+            for m in orig_members:
+                s = str(m)
+                if strip_fake and is_fake_name(s, fake_keywords):
+                    removed_fake += 1
+                    continue
+                if s in skipped_region_names:
+                    continue
+                if s not in cleaned_set:
+                    cleaned_set.add(s)
+                    cleaned.append(s)
+            idx = 0
+            while idx < len(cleaned) and cleaned[idx] in insert_after_set:
+                idx += 1
+            to_add = [s for s in shortcuts if s != gname and s not in cleaned_set]
+            cleaned[idx:idx] = to_add
+            grp["proxies"] = cleaned
+            cleaned_groups.add(gname)
+            summaries.append(
+                f"{gname}: inserted={to_add} (removed_fake={removed_fake}, members={len(cleaned)})"
+            )
+
+    if strip_fake and strip_fake_all:
+        total_removed = 0
+        touched_groups = 0
+        for g in base.get("proxy-groups", []) or []:
+            if not isinstance(g, dict):
+                continue
+            gname = str(g.get("name") or "")
+            if gname in cleaned_groups:
+                continue
+            orig_members = list(g.get("proxies") or [])
+            new_members = [str(m) for m in orig_members if not is_fake_name(str(m), fake_keywords)]
+            removed = len(orig_members) - len(new_members)
+            if removed > 0 and new_members:
+                g["proxies"] = new_members
+                total_removed += removed
+                touched_groups += 1
+        if total_removed > 0:
+            summaries.append(
+                f"strip_fake_all_groups: removed {total_removed} fake entries from {touched_groups} groups"
+            )
+
+    return summaries
 
 
 def build_selector_group(base: CommentedMap, cfg: dict[str, Any]) -> dict[str, Any] | None:
@@ -683,6 +1149,7 @@ def validate(
     ai_group_name: str | None,
     ai_expected_members: list[str],
     fake_keywords: list[str],
+    region_group_names: list[str] | None = None,
 ) -> None:
     """Verify compiled config has no dangling dialer-proxy refs, missing members, or fake node leaks."""
     name_index = _proxy_name_index(base)
@@ -708,6 +1175,20 @@ def validate(
                 raise ValidationError(f"group '{gname}' member missing in proxies: {ms}")
             if is_fake_name(ms, fake_keywords):
                 raise ValidationError(f"fake node leaked into group '{gname}': {ms}")
+
+    for rname in region_group_names or []:
+        rgrp = next((g for g in groups if g.get("name") == rname), None)
+        if rgrp is None:
+            continue
+        members = list(rgrp.get("proxies", []) or [])
+        if not members:
+            raise ValidationError(f"region group '{rname}' must not have empty proxies")
+        for m in members:
+            ms = str(m)
+            if ms not in name_index:
+                raise ValidationError(f"region group '{rname}' member missing in proxies: {ms}")
+            if is_fake_name(ms, fake_keywords):
+                raise ValidationError(f"fake node leaked into region group '{rname}': {ms}")
 
     if ai_group_name:
         ai = next((g for g in groups if g.get("name") == ai_group_name), None)
@@ -777,7 +1258,7 @@ def compile_profile(
 
     chain_prefix = str(cfg.get("chain_node_prefix", "StaticChain|"))
     purge_previous_generation(base, chain_prefix, managed_group_names(cfg))
-    merge_proxy_defs(base, extra_defs, on_conflict, source_label="merge")
+    merged_proxy_names = merge_proxy_defs(base, extra_defs, on_conflict, source_label="merge")
     relay_names = add_relay_nodes(base, _relay_nodes_cfg(cfg), on_conflict)
 
     all_chain_src = base_chain_src + extra_chain_src
@@ -808,6 +1289,9 @@ def compile_profile(
         if rw.get("enabled"):
             rewrite_target_group(base, rw["group_name"], [point_to], rw.get("ai_type"))
 
+    # Execute base_groups BEFORE github_group so Selector groups inherit cleaned/merged members.
+    base_group_changes = apply_base_groups(base, cfg, merged_proxy_names, fake_kw)
+
     github_group = build_selector_group(base, cfg.get("github_group", {}) or {})
     if github_group:
         upsert_group(base, github_group)
@@ -825,6 +1309,7 @@ def compile_profile(
         ai_group_name=rw["group_name"] if rw.get("enabled") else None,
         ai_expected_members=ai_expected,
         fake_keywords=fake_kw,
+        region_group_names=_configured_region_group_names(cfg),
     )
 
     dns_section = base.get("dns")
@@ -847,6 +1332,7 @@ def compile_profile(
         relay_nodes=len(relay_names),
         total_proxies=len(base.get("proxies", []) or []),
         egress_groups=egress_names,
+        base_group_changes=base_group_changes,
         github_group=github_group["name"] if github_group else None,
         github_group_type=github_group["type"] if github_group else None,
         direct_cidrs=direct_cidrs,
@@ -862,6 +1348,7 @@ def compile_config(
     *,
     dry_run: bool = False,
     verbose: bool = False,
+    no_reload: bool = False,
 ) -> CompileSummary:
     """Load compiler specification from disk, compile base profile, and write output unless dry_run."""
     cfg = load_config(config_path)
@@ -876,6 +1363,10 @@ def compile_config(
         out_path = resolve_path_for_output(base_dir, out_cfg["path"])
         dump_yaml_rt(base, out_path, overwrite=bool(out_cfg.get("overwrite", True)))
         summary.output_path = str(out_path)
+        try:
+            summary.delivery_actions = deliver_output(out_path, out_cfg, no_reload=no_reload)
+        except DeliveryError as exc:
+            raise CompileError(str(exc)) from exc
     elif out_cfg.get("path"):
         summary.output_path = str(resolve_path_for_output(base_dir, out_cfg["path"]))
     return summary
