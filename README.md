@@ -103,7 +103,7 @@ docker compose up --build
 
 `egress-pilot` 聚焦**代理出口控制面**（多上游链式编译、绕 TUN 订阅热更新、协议级探针与 AI Agent 只读分诊）。原先内置的 CLI 故障切换子模块已独立演进为纯标准库零三方依赖的开源配套工具：
 
-- **[`comoysha/netretry`](https://github.com/comoysha/netretry)**：负责开发命令行（`git` / `gh` / 包管理器 / 容器拉取等）的幂等重试、写操作防重放保护与手动 `Selector` 策略组自动切节点，直接复用 `egress-pilot` 编译出的纯手动 `select` 策略组（`github_group`）与本地探针健康快照（`health.json`）。
+- **[`comoysha/netretry`](https://github.com/comoysha/netretry)**：负责开发命令行（`git` / `gh` / 包管理器 / 容器拉取等）的幂等重试、写操作防重放保护与手动 `Selector` 策略组自动切节点，直接复用 `egress-pilot` 编译出的纯手动 `select` 策略组（`github_group`）。本地探针产出的 `health.json` 健康快照仅供用户或外部工具按需消费（原内置的 `switch`、`wrap`、`status`、`install-shims` 子命令及 `dashboard --failover-log-dir` 参数已一并移除，存量用户请迁移至 `netretry`）。
 
 ---
 

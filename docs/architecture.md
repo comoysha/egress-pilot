@@ -55,7 +55,7 @@ flowchart TB
 
 ### Companion Ecosystem: CLI Resilience Layer (`netretry`)
 
-`egress-pilot` intentionally focuses on the **egress control plane** (`Compile → Sync → Observe → Diagnose`). Developer CLI idempotent retries (`git` / `gh` / package managers / container pulls) and automatic manual-`Selector` rotation have been split out into the zero-dependency companion tool [`comoysha/netretry`](https://github.com/comoysha/netretry), which integrates downstream via the manual `select` group (`github_group`) and the atomic `health.json` probe snapshot.
+`egress-pilot` intentionally focuses on the **egress control plane** (`Compile → Sync → Observe → Diagnose`). Developer CLI idempotent retries (`git` / `gh` / package managers / container pulls) and automatic manual-`Selector` rotation have been split out into the zero-dependency companion tool [`comoysha/netretry`](https://github.com/comoysha/netretry), which integrates downstream via the manual `select` group (`github_group`). The atomic `health.json` probe snapshot remains available as a local output for users or external tools to consume on demand.
 
 ---
 
