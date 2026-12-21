@@ -474,7 +474,6 @@ def build_payload(
     *,
     config_path: Path | None = None,
     state_dir: Path | None = None,
-    failover_log_dir: Path | None = None,
     demo_mode: bool = False,
 ) -> dict[str, Any]:
     """Build complete dashboard JSON response."""
@@ -485,7 +484,6 @@ def build_payload(
     fail_threshold = 3
     recover_threshold = 2
     effective_state_dir = state_dir or Path("./state")
-    effective_flog_dir = failover_log_dir
 
     if config_path is not None and config_path.exists():
         cfg = checks_mod.load_probe_config(config_path)
@@ -497,8 +495,6 @@ def build_payload(
         recover_threshold = cfg.settings.recover_threshold
         if state_dir is None:
             effective_state_dir = cfg.settings.state_dir
-        if effective_flog_dir is None:
-            effective_flog_dir = cfg.settings.failover_log_dir
 
     rounds_file = effective_state_dir / state_mod.ROUNDS_FILE_NAME
     state_file = effective_state_dir / state_mod.STATE_FILE_NAME
@@ -528,12 +524,6 @@ def build_payload(
         for idx, k in enumerate(all_keys)
     ]
 
-    failover_summary: dict[str, Any] = {}
-    if effective_flog_dir is not None:
-        from ..failover import diagnostics as failover_diag
-
-        failover_summary = failover_diag.summarize_activity(effective_flog_dir)
-
     return {
         "generated": state_mod.fmt_time(state_mod.utc_now()),
         "today": state_mod.utc_now().strftime("%Y-%m-%d"),
@@ -558,7 +548,6 @@ def build_payload(
         "metrics": metrics,
         "days": days,
         "events": events,
-        "failover": failover_summary,
     }
 
 
@@ -566,7 +555,6 @@ def make_handler(
     *,
     config_path: Path | None = None,
     state_dir: Path | None = None,
-    failover_log_dir: Path | None = None,
     demo_mode: bool = False,
     subscriptions_file: Path | None = None,
     raw_dir: Path | None = None,
@@ -668,7 +656,6 @@ def make_handler(
                     payload = build_payload(
                         config_path=config_path,
                         state_dir=state_dir,
-                        failover_log_dir=failover_log_dir,
                         demo_mode=demo_mode,
                     )
                     self._send_json(200, payload)
@@ -757,7 +744,6 @@ def serve_dashboard(
     port: int = DEFAULT_PORT,
     config_path: Path | None = None,
     state_dir: Path | None = None,
-    failover_log_dir: Path | None = None,
     demo_mode: bool = False,
     subscriptions_file: Path | None = None,
     raw_dir: Path | None = None,
@@ -768,7 +754,6 @@ def serve_dashboard(
     handler = make_handler(
         config_path=config_path,
         state_dir=state_dir,
-        failover_log_dir=failover_log_dir,
         demo_mode=demo_mode,
         subscriptions_file=subscriptions_file,
         raw_dir=raw_dir,

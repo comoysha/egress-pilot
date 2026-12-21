@@ -663,7 +663,7 @@ def apply_base_groups(
 
 
 def build_selector_group(base: CommentedMap, cfg: dict[str, Any]) -> dict[str, Any] | None:
-    """Clone a source group as either manual `select` (safe for failover) or `url-test`."""
+    """Clone a source group as either manual `select` (for deterministic rotation) or `url-test`."""
     if not cfg or not cfg.get("enabled"):
         return None
     source_name = cfg.get("source_group", "Auto")

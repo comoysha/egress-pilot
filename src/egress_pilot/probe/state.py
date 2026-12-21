@@ -1,4 +1,4 @@
-"""Hysteresis state machine, atomic persistence, and probe->failover health bridge."""
+"""Hysteresis state machine, atomic persistence, and local health snapshot writer."""
 from __future__ import annotations
 
 import dataclasses
@@ -114,7 +114,7 @@ def write_health_snapshot(
     *,
     unhealthy_nodes: list[str] | None = None,
 ) -> None:
-    """Publish atomic health snapshot consumed by the failover node selector."""
+    """Publish atomic local probe health snapshot (`health.json`)."""
     payload = {
         "updated_at": fmt_time(utc_now()),
         "status": state.status,

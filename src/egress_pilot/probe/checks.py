@@ -397,7 +397,6 @@ class ProbeSettings:
     state_dir: Path = Path("./state")
     webhook_type: str = "generic"
     webhook_url: str = ""
-    failover_log_dir: Path | None = None
 
 
 @dataclasses.dataclass
@@ -433,12 +432,6 @@ def load_probe_config(path: Path, env: dict[str, str] | None = None) -> ProbeCon
     raw_state = Path(str(s_raw.get("state_dir") or "./state"))
     state_dir = raw_state if raw_state.is_absolute() else (base_dir / raw_state).resolve()
 
-    raw_flog = str(s_raw.get("failover_log_dir") or "").strip()
-    failover_log_dir: Path | None = None
-    if raw_flog:
-        fp = Path(raw_flog)
-        failover_log_dir = fp if fp.is_absolute() else (base_dir / fp).resolve()
-
     webhook_url = str(s_raw.get("webhook_url") or resolved_env.get("EGRESS_WEBHOOK_URL") or "").strip()
     webhook_type = str(
         s_raw.get("webhook_type") or resolved_env.get("EGRESS_WEBHOOK_TYPE") or "generic"
@@ -451,7 +444,6 @@ def load_probe_config(path: Path, env: dict[str, str] | None = None) -> ProbeCon
         state_dir=state_dir,
         webhook_type=webhook_type,
         webhook_url=webhook_url,
-        failover_log_dir=failover_log_dir,
     )
 
     checks: list[Check] = []

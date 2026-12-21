@@ -177,7 +177,7 @@
   </div>
 
   <nav class="tabs" role="tablist" aria-label="Dashboard sections">
-    <button class="tab-btn" id="tabBtnMonitor" role="tab" aria-selected="true" data-tab="monitor">Probe &amp; Failover</button>
+    <button class="tab-btn" id="tabBtnMonitor" role="tab" aria-selected="true" data-tab="monitor">Probe Monitor</button>
     <button class="tab-btn" id="tabBtnSubs" role="tab" aria-selected="false" data-tab="subscriptions">Subscriptions</button>
   </nav>
 
@@ -194,7 +194,6 @@
       <div class="plot" id="plot"></div>
     </section>
 
-    <section class="card" id="failoverCard"></section>
     <section class="card logic" id="logic"></section>
 
     <section class="card">
@@ -418,25 +417,6 @@ function renderChart() {
   hit.addEventListener("pointerleave", () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); });
 }
 
-function renderFailover() {
-  const f = data.failover || {};
-  const el = $("failoverCard");
-  if (!f || !f.total_rows) {
-    el.innerHTML = `<h2>CLI Safe Failover Summary</h2><p class="sub" style="margin:0">No failover activity log configured yet. Run <code>egress-pilot status</code> or set <code>failover_log_dir</code>.</p>`;
-    return;
-  }
-  const c = f.counts || {};
-  el.innerHTML = `
-    <h2>CLI Safe Failover Summary</h2>
-    <p class="sub">Sanitized wrapper telemetry (${esc(f.first_ts || "")} to ${esc(f.last_ts || "")})</p>
-    <div class="tiles">
-      <div class="tile"><div class="k">First-Try OK</div><div class="v">${f.first_try_ok || 0}</div><div class="n">zero overhead passthrough</div></div>
-      <div class="tile"><div class="k">Recovered Retries</div><div class="v">${f.retried_ok || 0}</div><div class="n">after node rotation</div></div>
-      <div class="tile"><div class="k">Selector Switches</div><div class="v">${c.switch_success || 0}</div><div class="n">failed: ${c.switch_failure || 0} · cooldown: ${c.switch_cooldown || 0}</div></div>
-      <div class="tile"><div class="k">Safety Circuit Breakers</div><div class="v">${(c.auth_failure || 0) + (c.ratelimit || 0) + (c.replay_skipped || 0)}</div><div class="n">auth/429/write-no-replay</div></div>
-    </div>`;
-}
-
 function renderLogic() {
   const c = data.config, nameOf = Object.fromEntries(data.series.map((s) => [s.key, s.name]));
   const tags = (keys) => keys.map((k) => `<span class="tag">${esc(nameOf[k] || k)}</span>`).join("");
@@ -487,7 +467,7 @@ async function load() {
     $("modeBadge").style.display = data.demo ? "inline-block" : "none";
     $("updated").className = "updated";
     $("updated").textContent = "Updated " + data.generated + " (auto-refresh 60s)";
-    renderStatus(); renderLegend(); renderChart(); renderFailover(); renderLogic(); renderTable(); renderEvents();
+    renderStatus(); renderLegend(); renderChart(); renderLogic(); renderTable(); renderEvents();
   } catch (e) {
     $("updated").className = "updated err";
     $("updated").textContent = "Failed to load /api/data — retrying";

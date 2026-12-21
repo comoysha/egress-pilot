@@ -1,23 +1,22 @@
 # EgressPilot v2.0
 
-> **面向实用派 AI 开发者的一站式出口路由工具箱**：多上游链式配置编译 · 绕过 TUN 的物理网卡订阅热更新 · 协议级探针与手机端零 CDN 看板 · AI Agent 可直接调用的只读全链路分诊 · CLI 幂等自愈故障切换。
+> **面向实用派 AI 开发者的出口路由控制面**：多上游链式配置编译 · 绕过 TUN 的物理网卡订阅热更新 · 协议级探针与手机端零 CDN 看板 · AI Agent 可直接调用的只读全链路分诊。
 
-[系统架构](docs/architecture.md) · [ADR-001: 去单点链式编排](docs/adr-001-chain-without-spof.md) · [ADR-002: 探针降噪与 ACK 状态机](docs/adr-002-probe-noise-reduction.md) · [ADR-003: CLI 幂等容错与并发锁](docs/adr-003-safe-cli-failover.md) · [ADR-004: TUN × Tailscale 冲突三层防线](docs/adr-004-tun-tailscale-coexistence.md) · [ADR-005: 多机同步与 iCloud 原子落盘](docs/adr-005-atomic-icloud-delivery.md) · [私有仓回灌 SOP](docs/sync-back-checklist.md)
+[系统架构](docs/architecture.md) · [ADR-001: 去单点链式编排](docs/adr-001-chain-without-spof.md) · [ADR-002: 探针降噪与 ACK 状态机](docs/adr-002-probe-noise-reduction.md) · [ADR-004: TUN × Tailscale 冲突三层防线](docs/adr-004-tun-tailscale-coexistence.md) · [ADR-005: 多机同步与 iCloud 原子落盘](docs/adr-005-atomic-icloud-delivery.md) · [私有仓回灌 SOP](docs/sync-back-checklist.md)
 
 ---
 
-## 为什么做 EgressPilot v2.0（面向实用派 AI 开发者的 4 个真实痛点）
+## 为什么做 EgressPilot v2.0（面向实用派 AI 开发者的 3 个真实痛点）
 
 日常重度使用海外 AI API、Coding Agent 与 GitHub 协同开发时，最耗时间的往往不是业务代码，而是出口基础设施的隐蔽故障：
 
 1. **固定出口的「风控 vs 单点故障 vs 延迟」三角权衡**：共享机房 IP 易触发风控，单台自建 VPS 中转又成单点故障（SPOF）。通过将多上游中转池声明式编译为 `dialer-proxy` 前跳链 + 地区 `url-test` 自动组 + 固定住宅/静态出口，既保持出口 IP 稳定又消除单点瓶颈。
 2. **TUN 增强模式下「订阅更新死锁」与「Tailscale 单向失联」**：代理全挂时无法走代理拉订阅，而部分代理客户端的 TUN 跳过列表默认包含 `100.64.0.0/10`，会直接把 Tailscale 路由劫持到物理网关 `192.168.x.1`。v2.0 引入物理网卡直连订阅引擎（纯 IP DoH + `IP_BOUND_IF`/`SO_BINDTODEVICE`）与一键 `--doctor` 冲突体检，并支持手机端看板一键更新。
 3. **AI Coding Agent 排障缺「只读结构化视图」**：网络抖动时让 Agent 盲改代理配置或猜日志风险极高。`egress-pilot diagnose --json` 严格只读零副作用、自动绕过环境变量代理直连 Controller、还原规则命中与策略组链、对比代理 vs 直连响应头，让人类与 AI Agent 30 秒内精准定界。
-4. **多终端并发跑 `git` / `gh` / `brew` 时的盲目重放风险**：在 CLI 入口建立读写幂等边界、`401/403/429` 立即熔断、写操作建连后禁重放与 `flock` 并发切换锁，避免多 Agent 并发打架与重复写入。
 
 ---
 
-## 5 环闭环工作流（Compile → Sync → Observe → Diagnose → Failover）
+## 4 环闭环工作流（Compile → Sync → Observe → Diagnose）
 
 ```mermaid
 flowchart TD
@@ -34,7 +33,7 @@ flowchart TD
 
   subgraph Observe["3. 协议级探针与手机端看板 (probe)"]
     Runner["egress-pilot probe<br/>端到端告警 + 静默 RFC 1928 SOCKS5 阶段归因"] --> StateMachine["双阈值去抖 (3 失败 / 2 恢复)<br/>Webhook ACK 确认后才推进状态机"]
-    StateMachine --> DashAlert["零 CDN 本地看板 (:8793)<br/>Probe & Failover + 手机端 Subscriptions Tab"]
+    StateMachine --> DashAlert["零 CDN 本地看板 (:8793)<br/>Probe Monitor + 手机端 Subscriptions Tab"]
     StateMachine --> HealthBridge["原子写入 health.json<br/>(unhealthy_nodes)"]
   end
 
@@ -42,16 +41,9 @@ flowchart TD
     DiagCLI["egress-pilot diagnose [target] [--doctor] [--json]<br/>严格只读 · 绕代理直连 Controller · 零 Secret 回显"] --> DiagOut["规则命中还原 · 策略组递归展开<br/>代理 vs 直连响应头对比 · TUN × Tailscale 路由体检"]
   end
 
-  subgraph Failover["5. CLI 幂等自愈故障切换 (failover)"]
-    CLI["git / gh / brew (PATH shim)"] --> Classify{"语义识别与幂等边界<br/>401/403/429 熔断 · 写操作建连后禁重放"}
-    Classify -->|"可安全旋转"| Controller["纯 Selector 校验 · flock 5s 锁 · 冷却防震荡"]
-  end
-
   Profile --> Core["本地代理核心 (Mihomo / Clash / Stash)"]
   Core -.->|"http_proxy 端到端探测"| Runner
   Core -.->|"只读查询 /proxies & /rules"| DiagCLI
-  HealthBridge -.->|"优先避开异常节点"| Controller
-  Controller -->|"PUT /proxies/GitHub"| Core
   DashAlert -.->|"手机端一键检查/应用订阅"| SyncCmd
 ```
 
@@ -96,15 +88,22 @@ docker compose up --build
 
 ---
 
-## 核心能力模块（v2.0 五大模块）
+## 核心能力模块（v2.0 四大模块）
 
 | 模块 | 命令入口 | 核心工程亮点 |
 | --- | --- | --- |
-| **配置编译器 (`compiler`)** | `egress-pilot compile --config <yaml> [--dry-run] [--no-reload]` | `ruamel.yaml` AST 无损编译；多上游 `base_groups` 合并 + 全局假节点清扫（防空组保护）+ `region_auto_groups` 地区自动测速组；`maintenance_overrides` 防 Tailscale/STUN 规则回归；macOS iCloud `NSFileCoordinator` 原子落盘与跨机 `copy_to` 容错跳过。 |
+| **配置编译器 (`compiler`)** | `egress-pilot compile --config <yaml> [--dry-run] [--no-reload]` | `ruamel.yaml` AST 无损编译；多上游 `base_groups` 合并 + 全局假节点清扫（防空组保护）+ `region_auto_groups` 地区自动测速组；`maintenance_overrides` 防 Tailscale/STUN 规则回归；保留手动 `select` 策略组（`github_group`）供用户或外部韧性工具确定性切换；macOS iCloud `NSFileCoordinator` 原子落盘与跨机 `copy_to` 容错跳过。 |
 | **TUN-Bypass 订阅引擎 (`sync`)** | `egress-pilot sync list [--json]`<br>`egress-pilot sync check --id <id>\|--all [--dry-run] [--force] [--compiler-config <yaml>] [--json]` | 自动探测物理网卡（跳过 `utun`/`awdl`/fake-ip/Tailscale）；纯 IP DoH + `curl --noproxy '*' --interface --resolve` 绕过 TUN 直连拉取；`IP_BOUND_IF`（macOS）/ `SO_BINDTODEVICE`（Linux，无权限自动降级）实测真实 TCP RTT；连接字段级语义 Diff、四态判定（`updated / unchanged / suspected_expired / fetch_failed`）、`0600` 落盘与并发锁。 |
-| **协议探针与手机端看板 (`probe`)** | `egress-pilot probe --config <yaml> [--once\|--loop\|--status\|--reset]`<br>`egress-pilot dashboard [--host 127.0.0.1] [--port 8793] [--subscriptions-file ...] [--compiler-config ...]`<br>`egress-pilot demo [--once]` | 手写 RFC 1928 SOCKS5 握手将异常归因至 `connect / auth / request / data`；双阈值去抖 + Webhook ACK 状态机；零 CDN 自适应深浅色 SVG 看板（含 SLA % / P95 延迟与**手机端友好 Subscriptions Tab**，支持一键检查/应用订阅并联动重编；默认仅监听 `127.0.0.1`，写接口校验同源与 `application/json`，API 脱敏不回传订阅原文）。 |
+| **协议探针与手机端看板 (`probe`)** | `egress-pilot probe --config <yaml> [--once\|--loop\|--status\|--reset]`<br>`egress-pilot dashboard [--host 127.0.0.1] [--port 8793] [--subscriptions-file ...] [--compiler-config ...]`<br>`egress-pilot demo [--once]` | 手写 RFC 1928 SOCKS5 握手将异常归因至 `connect / auth / request / data`；双阈值去抖 + Webhook ACK 状态机 + 原子写入 `health.json` 本地健康快照；零 CDN 自适应深浅色 SVG 看板（含 SLA % / P95 延迟与**手机端友好 Subscriptions Tab**，支持一键检查/应用订阅并联动重编；默认仅监听 `127.0.0.1`，写接口校验同源与 `application/json`，API 脱敏不回传订阅原文）。 |
 | **只读全链路分诊 (`diagnose`)** | `egress-pilot diagnose [<domain\|url>] [--doctor] [--json] [--controller <url>] [--proxy <url>] [--config <yaml>]` | 严格只读零副作用（绝不改配置或切节点）、自动绕过代理环境变量直连 Controller、绝不回显 Secret 明文；规则命中还原 + 策略组递归展开 + 代理 vs 直连响应头与耗时对比 + fake-ip 噪音日志过滤；`--doctor` 一键排查 `100.64.0.0/10` TUN 跳过列表压过 Tailscale 路由的冲突。 |
-| **安全故障转移 (`failover`)** | `egress-pilot wrap <git\|gh\|brew> -- ...`<br>`egress-pilot switch` / `status` / `install-shims` | 解析 `git -C`/`-c`/`insteadOf`/`pushRemote` 与 `gh api -f` 隐式 POST；`401/403/429` 立即熔断；写操作建连后禁重放；`flock`（5s 超时）+ 冷却防多终端震荡；结合 `health.json` 优先避开异常节点；`0600` 脱敏诊断落盘。 |
+
+---
+
+## 配套生态：CLI 链路韧性层 `netretry`
+
+`egress-pilot` 聚焦**代理出口控制面**（多上游链式编译、绕 TUN 订阅热更新、协议级探针与 AI Agent 只读分诊）。原先内置的 CLI 故障切换子模块已独立演进为纯标准库零三方依赖的开源配套工具：
+
+- **[`comoysha/netretry`](https://github.com/comoysha/netretry)**：负责开发命令行（`git` / `gh` / 包管理器 / 容器拉取等）的幂等重试、写操作防重放保护与手动 `Selector` 策略组自动切节点，直接复用 `egress-pilot` 编译出的纯手动 `select` 策略组（`github_group`）与本地探针健康快照（`health.json`）。
 
 ---
 
@@ -194,7 +193,6 @@ $ egress-pilot diagnose --doctor --config ~/path/to/profile.yaml
 从私有生产运维环境持续演进并脱敏蒸馏至本仓库前，底层核心子系统已累计稳定运行：
 
 - **链路探针与降噪（71 天 / 72,323 轮）**：连续运行 **71 天**、累计 **72,323 轮** 协议级探测，共捕获 **6,773 次** 单项异常——其中 **5,019 次** 为旁路直测路径抖动，真正影响端到端 AI 链路的仅 **768 次**；经由「端到端告警分层 + 双阈值去抖 + ACK 状态机」收敛后，极大消除半夜误报，在一段真实 2 天故障回放中（直测失败 111 次、69 次端到端正常）将误报从 **8 次压降至 1 次**。
-- **CLI 安全故障转移**：连续 22 天真实开发与多 Agent 协作调用记录中，累计 **58,347 次** 零额外开销直通成功、**1,711 次** Selector 节点切换 **0 失败**，精准拦截限流与非幂等写入重放。
 
 ---
 
