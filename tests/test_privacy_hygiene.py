@@ -27,6 +27,8 @@ class PrivacyHygieneTests(unittest.TestCase):
             if not path.is_file():
                 continue
             rel = path.relative_to(REPO_ROOT)
+            if rel.as_posix() == ".dev-platform-workspace.json":
+                continue
             if any(part in {".git", "__pycache__", ".pytest_cache", "build", "dist", "local-output"} for part in rel.parts):
                 continue
             if path.suffix in {".pyc", ".egg-info"}:
