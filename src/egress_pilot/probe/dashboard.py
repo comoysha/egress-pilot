@@ -580,6 +580,12 @@ def make_handler(
         demo_mode=demo_mode,
     )
 
+    class _ForbiddenError(Exception):
+        pass
+
+    class _UnsupportedMediaTypeError(Exception):
+        pass
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, body: bytes, content_type: str) -> None:
             self.send_response(status)
@@ -591,6 +597,34 @@ def make_handler(
 
         def _send_json(self, status: int, data: Any) -> None:
             self._send(status, json.dumps(data, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _validate_mutation_request(self, *, expect_json: bool = True) -> None:
+            host = (self.headers.get("Host") or "").strip().lower()
+            origin = (self.headers.get("Origin") or "").strip()
+            referer = (self.headers.get("Referer") or "").strip()
+            if origin:
+                if origin.lower() == "null":
+                    raise _ForbiddenError("Cross-origin request rejected")
+                parsed = urllib.parse.urlparse(origin)
+                if parsed.scheme not in ("http", "https") or not host or parsed.netloc.lower() != host:
+                    raise _ForbiddenError("Cross-origin request rejected")
+            elif referer:
+                parsed = urllib.parse.urlparse(referer)
+                if parsed.scheme not in ("http", "https") or not host or parsed.netloc.lower() != host:
+                    raise _ForbiddenError("Cross-origin request rejected")
+
+            if expect_json:
+                ctype = (self.headers.get("Content-Type") or "").strip()
+                media_type = ctype.split(";", 1)[0].strip().lower() if ctype else ""
+                raw_len = (self.headers.get("Content-Length") or "0").strip()
+                try:
+                    length = max(0, int(raw_len))
+                except ValueError:
+                    length = 0
+                if media_type and media_type != "application/json":
+                    raise _UnsupportedMediaTypeError("Content-Type must be application/json")
+                if length > 0 and media_type != "application/json":
+                    raise _UnsupportedMediaTypeError("Content-Type must be application/json")
 
         def _read_json(self) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length") or "0"
@@ -612,7 +646,11 @@ def make_handler(
             return parsed
 
         def _handle_api_error(self, exc: Exception) -> None:
-            if isinstance(exc, sync_store.ValidationError):
+            if isinstance(exc, _ForbiddenError):
+                self._send_json(403, {"error": str(exc)})
+            elif isinstance(exc, _UnsupportedMediaTypeError):
+                self._send_json(415, {"error": str(exc)})
+            elif isinstance(exc, sync_store.ValidationError):
                 self._send_json(400, {"error": str(exc)})
             elif isinstance(exc, sync_store.NotFoundError):
                 self._send_json(404, {"error": str(exc)})
@@ -649,10 +687,11 @@ def make_handler(
         def do_POST(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                self._validate_mutation_request(expect_json=True)
                 body = self._read_json()
                 if path == "/api/subscriptions":
                     item = effective_sync.create(body)
-                    self._send_json(201, {"subscription": item})
+                    self._send_json(201, {"subscription": sync_store.sanitize_subscription(item)})
                     return
                 if path == "/api/subscriptions/check-all":
                     mode = str(body.get("mode", "apply"))
@@ -677,6 +716,7 @@ def make_handler(
         def do_PUT(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                self._validate_mutation_request(expect_json=True)
                 m = re.match(r"^/api/subscriptions/([^/]+)$", path)
                 if not m:
                     self._send_json(404, {"error": "not found"})
@@ -684,7 +724,7 @@ def make_handler(
                 sub_id = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
                 item = effective_sync.update(sub_id, body)
-                self._send_json(200, {"subscription": item})
+                self._send_json(200, {"subscription": sync_store.sanitize_subscription(item)})
             except Exception as exc:  # noqa: BLE001
                 self._handle_api_error(exc)
 
@@ -694,13 +734,14 @@ def make_handler(
         def do_DELETE(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                self._validate_mutation_request(expect_json=False)
                 m = re.match(r"^/api/subscriptions/([^/]+)$", path)
                 if not m:
                     self._send_json(404, {"error": "not found"})
                     return
                 sub_id = urllib.parse.unquote(m.group(1))
                 removed = effective_sync.delete(sub_id)
-                self._send_json(200, {"deleted": removed})
+                self._send_json(200, {"deleted": sync_store.sanitize_subscription(removed)})
             except Exception as exc:  # noqa: BLE001
                 self._handle_api_error(exc)
 

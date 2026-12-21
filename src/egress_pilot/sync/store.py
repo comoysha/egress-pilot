@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -20,6 +21,7 @@ from . import network as net_mod
 DEFAULT_STORE_FILE = Path.home() / ".config" / "egress-pilot" / "subscriptions.json"
 DEFAULT_RAW_DIR = Path.home() / ".config" / "egress-pilot" / "raw-subscriptions"
 DEFAULT_BACKUPS_DIR = Path.home() / ".config" / "egress-pilot" / "backups"
+DEFAULT_MAX_BACKUPS = 10
 
 _APPLY_LOCK = threading.Lock()
 _STORE_LOCK = threading.Lock()
@@ -65,7 +67,48 @@ def _atomic_write_text(path: Path, content: str, mode: int | None = None) -> Non
         raise
 
 
-def _backup_file(src: Path, backups_dir: Path) -> Path | None:
+def mask_subscription_url(url: str) -> str:
+    """Redact subscription URL path/query tokens and userinfo, keeping only scheme + host."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme and parsed.hostname:
+        host = parsed.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        port_part = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{host}{port_part}/***"
+    return "***"
+
+
+def sanitize_subscription(item: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a subscription record without exposing the raw subscription_url."""
+    clean = dict(item)
+    url = str(clean.pop("subscription_url", "") or "").strip()
+    clean["has_subscription_url"] = bool(url)
+    clean["subscription_url_masked"] = mask_subscription_url(url)
+    return clean
+
+
+def _prune_backups(src: Path, backups_dir: Path, max_backups: int) -> None:
+    if max_backups <= 0 or not backups_dir.exists():
+        return
+    pattern = re.compile(
+        rf"^{re.escape(src.stem)}-\d{{8}}-\d{{6}}(?:-\d+)?{re.escape(src.suffix)}$"
+    )
+    matches = [p for p in backups_dir.iterdir() if p.is_file() and pattern.match(p.name)]
+    if len(matches) <= max_backups:
+        return
+    matches.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+    for stale in matches[max_backups:]:
+        try:
+            stale.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _backup_file(src: Path, backups_dir: Path, *, max_backups: int = DEFAULT_MAX_BACKUPS) -> Path | None:
     if not src.exists():
         return None
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -79,6 +122,7 @@ def _backup_file(src: Path, backups_dir: Path) -> Path | None:
         os.chmod(dest, 0o600)
     except OSError:
         pass
+    _prune_backups(src, backups_dir, max_backups)
     return dest
 
 
@@ -202,7 +246,11 @@ def update_subscription(
     if "portal_urls" in payload:
         target["portal_urls"] = _normalize_portal_urls(payload["portal_urls"])
     if "subscription_url" in payload:
-        target["subscription_url"] = str(payload["subscription_url"]).strip()
+        new_url_val = str(payload["subscription_url"] or "").strip()
+        if new_url_val:
+            target["subscription_url"] = new_url_val
+        elif payload.get("clear_subscription_url"):
+            target["subscription_url"] = ""
     if "user_agent" in payload:
         target["user_agent"] = str(payload["user_agent"]).strip() or net_mod.DEFAULT_USER_AGENT
     if "yaml_filename" in payload:
@@ -269,6 +317,7 @@ def check_and_apply_subscription(
     store_file: Path = DEFAULT_STORE_FILE,
     raw_dir: Path = DEFAULT_RAW_DIR,
     backups_dir: Path = DEFAULT_BACKUPS_DIR,
+    max_backups: int = DEFAULT_MAX_BACKUPS,
     compiler_config: Path | None = None,
     interface_override: str | None = None,
     iface_detector: Callable[[str | None], str] | None = None,
@@ -338,6 +387,12 @@ def check_and_apply_subscription(
             sub.get("user_agent") or net_mod.DEFAULT_USER_AGENT,
             iface,
         )
+        bind_meta: dict[str, Any] = {}
+        if fetch_res.get("curl_bind_mode"):
+            bind_meta["curl_bind_mode"] = fetch_res["curl_bind_mode"]
+        if fetch_res.get("curl_bind_warning"):
+            bind_meta["curl_bind_warning"] = fetch_res["curl_bind_warning"]
+
         if not fetch_res.get("ok"):
             report = {
                 "checked_at": now_str(),
@@ -352,6 +407,7 @@ def check_and_apply_subscription(
                 "message": f"Subscription fetch failed: {fetch_res.get('error', 'unknown error')}",
                 "error": fetch_res.get("error"),
                 "applied": False,
+                **bind_meta,
             }
             sub["last_check"] = report
             save_subscriptions(items, store_file)
@@ -488,6 +544,7 @@ def check_and_apply_subscription(
             "probe": probe_res,
             "is_new_url": is_new_url,
             "applied": False,
+            **bind_meta,
         }
 
         if mode == "check_only":
@@ -515,7 +572,7 @@ def check_and_apply_subscription(
             save_subscriptions(items, store_file)
             return report
 
-        backup_path = _backup_file(local_yaml_path, backups_dir=backups_dir)
+        backup_path = _backup_file(local_yaml_path, backups_dir=backups_dir, max_backups=max_backups)
         _atomic_write_text(local_yaml_path, body_text, mode=0o600)
         report["applied"] = True
         report["backup"] = str(backup_path) if backup_path else None
@@ -594,9 +651,12 @@ def list_subscriptions_payload(
     iface_detector: Callable[[str | None], str] | None = None,
     apply_lock: threading.Lock | None = None,
     demo_mode: bool = False,
+    include_secrets: bool = False,
 ) -> dict[str, Any]:
-    """Build JSON payload for dashboard and CLI listing."""
+    """Build JSON payload for dashboard and CLI listing (masks subscription URLs by default)."""
     items = load_subscriptions(store_file)
+    if not include_secrets:
+        items = [sanitize_subscription(item) for item in items]
     detect = iface_detector or net_mod.detect_physical_interface
     iface: str | None = None
     iface_error: str | None = None

@@ -550,6 +550,7 @@ function renderReport(r) {
   const bits = [];
   if (r.is_new_url) bits.push(`<span class="badge st-updated">New URL</span>`);
   if (r.iface) bits.push(`<span class="badge">NIC ${esc(r.iface)}</span>`);
+  if (r.curl_bind_mode === "unbound_fallback") bits.push(`<span class="badge st-suspected_expired">curl unbound fallback</span>`);
   if (r.resolved_ip) bits.push(`<span class="badge">DoH ${esc(r.resolved_ip)}</span>`);
 
   let diffHtml = "";
@@ -647,8 +648,8 @@ function renderSubscriptions() {
           <div class="sub-metric"><div class="k">Last Checked</div><div class="v">${esc((lc && lc.checked_at) || "Never")}</div></div>
         </div>
         <div class="sub-input-row">
-          <label for="url-${esc(a.id)}">Subscription URL (paste a new URL and click Check &amp; Apply)</label>
-          <input class="sub-input" id="url-${esc(a.id)}" type="url" value="${esc(a.subscription_url || "")}" placeholder="https://sub.example.invalid/clash">
+          <label for="url-${esc(a.id)}">Subscription URL ${a.has_subscription_url ? `(configured: ${esc(a.subscription_url_masked || "hidden")} — leave blank to keep current)` : "(not configured — paste URL to apply)"}</label>
+          <input class="sub-input" id="url-${esc(a.id)}" type="url" value="" placeholder="${a.has_subscription_url ? "Leave blank to keep current URL, or paste a new URL" : "https://sub.example.invalid/clash"}">
         </div>
         <div class="sub-actions">
           <button class="btn-primary" type="button" data-act="apply" data-id="${esc(a.id)}" ${busy ? "disabled" : ""}>${busy ? "Syncing..." : "Check & Apply"}</button>
@@ -687,6 +688,8 @@ async function loadSubscriptions() {
 async function runSubCheck(id, mode) {
   const input = document.getElementById(`url-${id}`);
   const subUrl = input ? input.value.trim() : "";
+  const reqBody = { mode };
+  if (subUrl) reqBody.subscription_url = subUrl;
   busySubIds.add(id);
   showSubToast("");
   renderSubscriptions();
@@ -694,7 +697,7 @@ async function runSubCheck(id, mode) {
     const resp = await fetch(`/api/subscriptions/${encodeURIComponent(id)}/check`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, subscription_url: subUrl }),
+      body: JSON.stringify(reqBody),
     });
     const payload = await resp.json();
     if (resp.status === 409) {
@@ -758,6 +761,7 @@ function openAddModal() {
   $("fRoleWrap").classList.remove("hidden");
   $("fYaml").value = "";
   $("fSubUrl").value = "";
+  $("fSubUrl").placeholder = "https://sub.example.invalid/clash";
   $("fUa").value = "clash-verge/v1.7.7";
   $("fEnabled").checked = true;
   $("fPortals").innerHTML = "";
@@ -775,7 +779,10 @@ function openEditModal(id) {
   $("fName").value = a.name || "";
   $("fRoleWrap").classList.add("hidden");
   $("fYaml").value = a.yaml_filename || "";
-  $("fSubUrl").value = a.subscription_url || "";
+  $("fSubUrl").value = "";
+  $("fSubUrl").placeholder = a.has_subscription_url
+    ? `Leave blank to keep current URL (${a.subscription_url_masked || "configured"})`
+    : "https://sub.example.invalid/clash";
   $("fUa").value = a.user_agent || "clash-verge/v1.7.7";
   $("fEnabled").checked = a.enabled !== false;
   $("fPortals").innerHTML = "";
@@ -819,14 +826,17 @@ $("subForm").onsubmit = async (ev) => {
     const url = row.querySelector(".p-url").value.trim();
     if (url) portals.push({ label: label || url, url });
   });
+  const subUrlVal = $("fSubUrl").value.trim();
   const body = {
     name: $("fName").value.trim(),
     yaml_filename: $("fYaml").value.trim(),
-    subscription_url: $("fSubUrl").value.trim(),
     user_agent: $("fUa").value.trim() || "clash-verge/v1.7.7",
     portal_urls: portals,
     enabled: $("fEnabled").checked,
   };
+  if (!editingSub || subUrlVal) {
+    body.subscription_url = subUrlVal;
+  }
   try {
     let resp;
     if (editingSub) {

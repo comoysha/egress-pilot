@@ -32,11 +32,13 @@ from egress_pilot.sync import (
     is_usable_ipv4,
     is_virtual_iface,
     load_subscriptions,
+    mask_subscription_url,
     parse_clash_proxies,
     parse_doh_answer,
     parse_subscription_userinfo,
     probe_sampled_nodes,
     resolve_doh,
+    resolve_doh_with_meta,
     tcp_probe_bound,
     update_subscription,
 )
@@ -528,6 +530,138 @@ class SyncStoreAndCliTests(unittest.TestCase):
         self.assertEqual(res["reachable"], 2)
         self.assertEqual(res["bind_mode"], "unbound_fallback")
         self.assertEqual(res["samples"][0]["rtt_ms"], 18.5)
+
+    def test_resolve_doh_and_fetch_linux_eperm_curl_fallback(self) -> None:
+        seen_cmds: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], _timeout: float) -> subprocess.CompletedProcess[str]:
+            seen_cmds.append(cmd)
+            if "--interface" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    45,
+                    stdout="",
+                    stderr="curl: (45) Couldn't bind to interface 'eth0': Operation not permitted",
+                )
+            if "dns-query" in cmd[-1] or "resolve" in cmd[-1]:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    stdout=json.dumps({"Answer": [{"type": 1, "data": "198.51.100.88"}]}),
+                    stderr="",
+                )
+            hdr_path = Path(cmd[cmd.index("-D") + 1])
+            body_path = Path(cmd[cmd.index("-o") + 1])
+            hdr_path.write_text("HTTP/1.1 200 OK\r\n\r\n", encoding="utf-8")
+            body_path.write_text(SAMPLE_YAML_V1, encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, stdout="200", stderr="")
+
+        res = fetch_subscription(
+            "https://sub.example.invalid/clash",
+            "clash-verge/v1.7.7",
+            "eth0",
+            runner=fake_runner,
+        )
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["resolved_ip"], "198.51.100.88")
+        self.assertEqual(res["curl_bind_mode"], "unbound_fallback")
+        self.assertIn("CAP_NET_RAW", res["curl_bind_warning"])
+        # First DoH call tried --interface and failed; retry + fetch ran without --interface but kept --noproxy
+        self.assertIn("--interface", seen_cmds[0])
+        self.assertNotIn("--interface", seen_cmds[1])
+        self.assertIn("--noproxy", seen_cmds[1])
+        self.assertNotIn("--interface", seen_cmds[2])
+        self.assertIn("--resolve", seen_cmds[2])
+
+        # When all DoH attempts fail, real stderr detail is surfaced instead of swallowed
+        def failing_runner(cmd: list[str], _timeout: float) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 7, stdout="", stderr="curl: (7) Failed to connect to 1.1.1.1")
+
+        ip, meta = resolve_doh_with_meta("sub.example.invalid", "eth0", runner=failing_runner)
+        self.assertIsNone(ip)
+        self.assertIn("Failed to connect", meta["error"])
+
+    def test_backup_rotation_keeps_latest_n_per_subscription(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store_file = root / "subscriptions.json"
+            raw_dir = root / "raw"
+            backups_dir = root / "backups"
+            raw_dir.mkdir()
+            backups_dir.mkdir()
+
+            create_subscription(
+                {
+                    "id": "primary",
+                    "name": "Primary",
+                    "role": "base",
+                    "subscription_url": "https://sub.example.invalid/clash?token=keep-me",
+                    "yaml_filename": "primary.yaml",
+                },
+                path=store_file,
+            )
+            # Seed unrelated sibling backup to verify strict filename stem isolation
+            unrelated = backups_dir / "primary-extra-20261201-000000.yaml"
+            unrelated.write_text("unrelated", encoding="utf-8")
+
+            ok_probe = lambda _proxies, _iface: {"total": 1, "reachable": 1, "bind_mode": "ip_bound_if", "samples": []}
+            for i in range(5):
+                yaml_body = SAMPLE_YAML_V1 if i % 2 == 0 else SAMPLE_YAML_V2
+                res = check_and_apply_subscription(
+                    "primary",
+                    mode="force_regenerate",
+                    store_file=store_file,
+                    raw_dir=raw_dir,
+                    backups_dir=backups_dir,
+                    max_backups=2,
+                    iface_detector=lambda _o: "en0",
+                    fetcher=lambda _u, _ua, _i, body=yaml_body: {
+                        "ok": True,
+                        "http_code": 200,
+                        "resolved_ip": "198.51.100.10",
+                        "userinfo": {},
+                        "body": body,
+                    },
+                    prober=ok_probe,
+                )
+                self.assertTrue(res["applied"])
+
+            primary_backups = [p for p in backups_dir.iterdir() if p.name.startswith("primary-20")]
+            self.assertEqual(len(primary_backups), 2)
+            self.assertTrue(unrelated.exists())
+
+    def test_mask_subscription_url_and_update_preserves_blank_url(self) -> None:
+        self.assertEqual(
+            mask_subscription_url("https://user:pass@sub.example.invalid:8443/clash?token=secret"),
+            "https://sub.example.invalid:8443/***",
+        )
+        self.assertEqual(mask_subscription_url(""), "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store_file = Path(tmp) / "subscriptions.json"
+            create_subscription(
+                {
+                    "id": "primary",
+                    "name": "Primary",
+                    "role": "base",
+                    "subscription_url": "https://sub.example.invalid/clash?token=original-secret",
+                },
+                path=store_file,
+            )
+            # Blank subscription_url preserves stored secret
+            update_subscription("primary", {"name": "Renamed", "subscription_url": ""}, path=store_file)
+            loaded = load_subscriptions(store_file)
+            self.assertEqual(loaded[0]["name"], "Renamed")
+            self.assertEqual(loaded[0]["subscription_url"], "https://sub.example.invalid/clash?token=original-secret")
+
+            # Explicit clear_subscription_url clears it
+            update_subscription(
+                "primary",
+                {"subscription_url": "", "clear_subscription_url": True},
+                path=store_file,
+            )
+            loaded2 = load_subscriptions(store_file)
+            self.assertEqual(loaded2[0]["subscription_url"], "")
 
 
 if __name__ == "__main__":

@@ -25,9 +25,21 @@ class DemoAndCliE2ETests(unittest.TestCase):
         env["PYTHONPATH"] = str(REPO_ROOT / "src")
         return env
 
-    def _http_json(self, url: str, *, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
+    def _http_json(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        payload: dict | None = None,
+        extra_headers: dict[str, str] | None = None,
+        content_type: str | None = "application/json",
+    ) -> tuple[int, dict]:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        headers = {"Content-Type": "application/json"} if data is not None else {}
+        headers: dict[str, str] = {}
+        if data is not None and content_type is not None:
+            headers["Content-Type"] = content_type
+        if extra_headers:
+            headers.update(extra_headers)
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -95,12 +107,67 @@ class DemoAndCliE2ETests(unittest.TestCase):
                 self.assertIn("Subscriptions", html)
                 self.assertIsNone(re.search(r"<(?:script|link)[^>]+https?://", html, flags=re.IGNORECASE))
 
-                # 2) GET /api/subscriptions returns seeded demo subscriptions
+                # 2) GET /api/subscriptions returns seeded demo subscriptions WITHOUT raw URL tokens
                 code, subs = self._http_json(f"{base}/api/subscriptions")
                 self.assertEqual(code, 200)
                 self.assertTrue(subs["demo"])
                 self.assertEqual(subs["interface"], "demo-en0")
                 self.assertEqual(len(subs["subscriptions"]), 2)
+                raw_subs_json = json.dumps(subs)
+                self.assertNotIn("token=demo-primary", raw_subs_json)
+                self.assertNotIn("token=demo-backup", raw_subs_json)
+                self.assertNotIn("subscription_url", subs["subscriptions"][0])
+                self.assertTrue(subs["subscriptions"][0]["has_subscription_url"])
+                self.assertEqual(
+                    subs["subscriptions"][0]["subscription_url_masked"],
+                    "https://sub-primary.example.invalid/***",
+                )
+
+                # 2b) CSRF protection: cross-origin / null origin / text/plain simple requests are rejected
+                code, _ = self._http_json(
+                    f"{base}/api/subscriptions/upstream-primary/check",
+                    method="POST",
+                    payload={"mode": "apply"},
+                    content_type="text/plain",
+                    extra_headers={"Origin": "https://evil.example.com"},
+                )
+                self.assertEqual(code, 403)
+
+                code, _ = self._http_json(
+                    f"{base}/api/subscriptions/upstream-primary/check",
+                    method="POST",
+                    payload={"mode": "apply"},
+                    extra_headers={"Origin": "null"},
+                )
+                self.assertEqual(code, 403)
+
+                code, _ = self._http_json(
+                    f"{base}/api/subscriptions/upstream-primary/check",
+                    method="POST",
+                    payload={"mode": "apply"},
+                    extra_headers={"Referer": "https://evil.example.com/attack"},
+                )
+                self.assertEqual(code, 403)
+
+                code, _ = self._http_json(
+                    f"{base}/api/subscriptions/upstream-primary/check",
+                    method="POST",
+                    payload={"mode": "apply"},
+                    content_type="text/plain",
+                )
+                self.assertEqual(code, 415)
+
+                # Same-origin PUT with blank subscription_url preserves stored URL and masks response
+                code, put_resp = self._http_json(
+                    f"{base}/api/subscriptions/upstream-primary",
+                    method="PUT",
+                    payload={"name": "Upstream Primary Edited", "subscription_url": ""},
+                    extra_headers={"Origin": base},
+                )
+                self.assertEqual(code, 200)
+                self.assertNotIn("subscription_url", put_resp["subscription"])
+                self.assertTrue(put_resp["subscription"]["has_subscription_url"])
+                self.assertNotIn("token=demo-primary", json.dumps(put_resp))
 
                 # 3) First apply on upstream-primary yields updated + semantic diff + RTT samples
                 code, r1 = self._http_json(

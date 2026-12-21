@@ -274,20 +274,97 @@ def parse_doh_answer(payload_text: str) -> str | None:
     return None
 
 
-def resolve_doh(
+def _is_curl_interface_bind_error(returncode: int, stderr: str) -> bool:
+    """Detect curl failures caused by OS interface binding (e.g. Linux non-root SO_BINDTODEVICE)."""
+    if returncode == 45:  # CURLE_INTERFACE_FAILED
+        return True
+    if returncode == 0:
+        return False
+    low = (stderr or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "so_bindtodevice",
+            "operation not permitted",
+            "permission denied",
+            "failed setting interface",
+            "could not bind",
+            "bind to interface",
+            "cannot bind",
+        )
+    )
+
+
+def _strip_interface_flag(cmd: list[str]) -> list[str]:
+    out: list[str] = []
+    skip_next = False
+    for token in cmd:
+        if skip_next:
+            skip_next = False
+            continue
+        if token == "--interface":
+            skip_next = True
+            continue
+        out.append(token)
+    return out
+
+
+def _run_curl_with_iface_fallback(
+    cmd: list[str],
+    timeout: float,
+    *,
+    iface: str,
+    runner: Callable[[list[str], float], subprocess.CompletedProcess[str]] | None = None,
+    prefer_unbound: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], str, str | None]:
+    def _exec(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if runner is not None:
+            return runner(argv, timeout)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+
+    if prefer_unbound:
+        return _exec(_strip_interface_flag(cmd)), "unbound_fallback", None
+
+    proc = _exec(cmd)
+    if _is_curl_interface_bind_error(proc.returncode, proc.stderr or ""):
+        stderr_lines = (proc.stderr or "").strip().splitlines()
+        detail = stderr_lines[-1] if stderr_lines else f"curl exit {proc.returncode}"
+        warning = (
+            f"curl --interface {iface} failed ({detail}); fell back to unbound curl "
+            f"(on Linux, SO_BINDTODEVICE requires root or CAP_NET_RAW)"
+        )
+        retry_proc = _exec(_strip_interface_flag(cmd))
+        return retry_proc, "unbound_fallback", warning
+    return proc, "interface_bound", None
+
+
+def resolve_doh_with_meta(
     host: str,
     iface: str,
     *,
     timeout: float = 6.0,
     endpoints: tuple[tuple[str, str | None], ...] = DOH_ENDPOINTS,
     runner: Callable[[list[str], float], subprocess.CompletedProcess[str]] | None = None,
-) -> str | None:
-    """Resolve an A record via pure-IP HTTPS DoH bound to a physical interface."""
+    prefer_unbound: bool = False,
+) -> tuple[str | None, dict[str, Any]]:
+    """Resolve an A record via pure-IP HTTPS DoH, returning (ip, metadata) with fallback details."""
     clean_host = host.strip().strip("[]")
+    meta: dict[str, Any] = {
+        "curl_bind_mode": "unbound_fallback" if prefer_unbound else "interface_bound",
+        "curl_bind_warning": None,
+        "error": None,
+    }
     if not clean_host:
-        return None
+        meta["error"] = "empty hostname"
+        return None, meta
     if is_ipv4_literal(clean_host):
-        return clean_host if is_usable_ipv4(clean_host) else None
+        if is_usable_ipv4(clean_host):
+            return clean_host, meta
+        meta["error"] = f"unusable IPv4 literal: {clean_host}"
+        return None, meta
+
+    last_error: str | None = None
+    unbound = prefer_unbound
 
     for base_url, resolve_pin in endpoints:
         query_url = f"{base_url}?name={urllib.parse.quote(clean_host)}&type=A"
@@ -308,18 +385,56 @@ def resolve_doh(
         cmd.append(query_url)
 
         try:
-            if runner is not None:
-                proc = runner(cmd, timeout + 2)
-            else:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 2, check=False)
-        except Exception:  # noqa: BLE001
+            proc, bind_mode, bind_warn = _run_curl_with_iface_fallback(
+                cmd,
+                timeout + 2,
+                iface=iface,
+                runner=runner,
+                prefer_unbound=unbound,
+            )
+            if bind_mode == "unbound_fallback":
+                unbound = True
+                meta["curl_bind_mode"] = "unbound_fallback"
+                if bind_warn and not meta["curl_bind_warning"]:
+                    meta["curl_bind_warning"] = bind_warn
+        except Exception as exc:  # noqa: BLE001
+            last_error = f"{type(exc).__name__}: {exc}"
             continue
-        if proc.returncode != 0 or not proc.stdout:
+
+        if proc.returncode != 0:
+            stderr_lines = (proc.stderr or "").strip().splitlines()
+            detail = stderr_lines[-1] if stderr_lines else f"curl exit {proc.returncode}"
+            last_error = detail
+            continue
+        if not proc.stdout:
+            last_error = "empty DoH response"
             continue
         ip = parse_doh_answer(proc.stdout)
         if ip:
-            return ip
-    return None
+            return ip, meta
+        last_error = "no usable non-fake-ip A record in DoH response"
+
+    meta["error"] = last_error or "all DoH endpoints failed"
+    return None, meta
+
+
+def resolve_doh(
+    host: str,
+    iface: str,
+    *,
+    timeout: float = 6.0,
+    endpoints: tuple[tuple[str, str | None], ...] = DOH_ENDPOINTS,
+    runner: Callable[[list[str], float], subprocess.CompletedProcess[str]] | None = None,
+) -> str | None:
+    """Resolve an A record via pure-IP HTTPS DoH bound to a physical interface (with unbound fallback)."""
+    ip, _meta = resolve_doh_with_meta(
+        host,
+        iface,
+        timeout=timeout,
+        endpoints=endpoints,
+        runner=runner,
+    )
+    return ip
 
 
 def parse_headers(raw_headers: str) -> dict[str, str]:
@@ -381,7 +496,6 @@ def fetch_subscription(
     runner: Callable[[list[str], float], subprocess.CompletedProcess[str]] | None = None,
 ) -> dict[str, Any]:
     """Fetch subscription YAML directly over a physical NIC, bypassing TUN & proxies."""
-    resolver = doh_resolver or resolve_doh
     current_url = (url or "").strip()
     if not current_url or not current_url.startswith(("http://", "https://")):
         return {
@@ -393,6 +507,8 @@ def fetch_subscription(
 
     ua = (user_agent or DEFAULT_USER_AGENT).strip() or DEFAULT_USER_AGENT
     last_ip: str | None = None
+    curl_bind_mode = "interface_bound"
+    curl_bind_warning: str | None = None
 
     for _hop in range(max_redirects + 1):
         parsed = urllib.parse.urlparse(current_url)
@@ -401,14 +517,36 @@ def fetch_subscription(
             return {"ok": False, "http_code": 0, "error": "Subscription URL missing hostname", "iface": iface}
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
-        resolved_ip = resolver(host, iface)
+        doh_error: str | None = None
+        if doh_resolver is not None:
+            resolved_ip = doh_resolver(host, iface)
+        else:
+            resolved_ip, doh_meta = resolve_doh_with_meta(
+                host,
+                iface,
+                runner=runner,
+                prefer_unbound=(curl_bind_mode == "unbound_fallback"),
+            )
+            doh_error = doh_meta.get("error")
+            if doh_meta.get("curl_bind_mode") == "unbound_fallback":
+                curl_bind_mode = "unbound_fallback"
+                if doh_meta.get("curl_bind_warning") and not curl_bind_warning:
+                    curl_bind_warning = doh_meta["curl_bind_warning"]
+
         if not resolved_ip:
-            return {
+            err_msg = f"DoH resolution failed for {host}"
+            if doh_error:
+                err_msg = f"{err_msg} ({doh_error})"
+            res_fail: dict[str, Any] = {
                 "ok": False,
                 "http_code": 0,
-                "error": f"DoH resolution failed for {host}",
+                "error": err_msg,
                 "iface": iface,
+                "curl_bind_mode": curl_bind_mode,
             }
+            if curl_bind_warning:
+                res_fail["curl_bind_warning"] = curl_bind_warning
+            return res_fail
         last_ip = resolved_ip
 
         hdr_fd, hdr_tmp = tempfile.mkstemp(prefix="ep-sub-hdr-", suffix=".txt")
@@ -438,10 +576,17 @@ def fetch_subscription(
                 current_url,
             ]
             try:
-                if runner is not None:
-                    proc = runner(cmd, timeout + 5)
-                else:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 5, check=False)
+                proc, hop_bind_mode, hop_bind_warn = _run_curl_with_iface_fallback(
+                    cmd,
+                    timeout + 5,
+                    iface=iface,
+                    runner=runner,
+                    prefer_unbound=(curl_bind_mode == "unbound_fallback"),
+                )
+                if hop_bind_mode == "unbound_fallback":
+                    curl_bind_mode = "unbound_fallback"
+                    if hop_bind_warn and not curl_bind_warning:
+                        curl_bind_warning = hop_bind_warn
             except subprocess.TimeoutExpired:
                 return {
                     "ok": False,
@@ -449,6 +594,8 @@ def fetch_subscription(
                     "resolved_ip": last_ip,
                     "error": f"Fetch timed out (>{int(timeout)}s)",
                     "iface": iface,
+                    "curl_bind_mode": curl_bind_mode,
+                    **({"curl_bind_warning": curl_bind_warning} if curl_bind_warning else {}),
                 }
             except Exception as exc:  # noqa: BLE001
                 return {
@@ -457,6 +604,8 @@ def fetch_subscription(
                     "resolved_ip": last_ip,
                     "error": f"curl execution error: {type(exc).__name__}",
                     "iface": iface,
+                    "curl_bind_mode": curl_bind_mode,
+                    **({"curl_bind_warning": curl_bind_warning} if curl_bind_warning else {}),
                 }
 
             raw_headers = Path_read_text(hdr_tmp)
@@ -473,6 +622,8 @@ def fetch_subscription(
                     "resolved_ip": last_ip,
                     "error": f"Fetch failed: {detail}",
                     "iface": iface,
+                    "curl_bind_mode": curl_bind_mode,
+                    **({"curl_bind_warning": curl_bind_warning} if curl_bind_warning else {}),
                 }
 
             if http_code in (301, 302, 303, 307, 308):
@@ -484,6 +635,8 @@ def fetch_subscription(
                         "resolved_ip": last_ip,
                         "error": f"HTTP {http_code} redirect missing Location header",
                         "iface": iface,
+                        "curl_bind_mode": curl_bind_mode,
+                        **({"curl_bind_warning": curl_bind_warning} if curl_bind_warning else {}),
                     }
                 current_url = urllib.parse.urljoin(current_url, location)
                 continue
@@ -497,10 +650,12 @@ def fetch_subscription(
                     "headers": headers,
                     "error": f"Unexpected HTTP status {http_code}",
                     "iface": iface,
+                    "curl_bind_mode": curl_bind_mode,
+                    **({"curl_bind_warning": curl_bind_warning} if curl_bind_warning else {}),
                 }
 
             userinfo = parse_subscription_userinfo(headers.get("subscription-userinfo"))
-            return {
+            out: dict[str, Any] = {
                 "ok": True,
                 "http_code": http_code,
                 "resolved_ip": last_ip,
@@ -509,7 +664,11 @@ def fetch_subscription(
                 "body": body_text,
                 "final_url": current_url,
                 "iface": iface,
+                "curl_bind_mode": curl_bind_mode,
             }
+            if curl_bind_warning:
+                out["curl_bind_warning"] = curl_bind_warning
+            return out
         finally:
             for tmp in (hdr_tmp, body_tmp):
                 try:

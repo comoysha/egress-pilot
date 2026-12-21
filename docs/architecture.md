@@ -36,7 +36,7 @@ flowchart TB
   end
 
   subgraph Diagnose["4. Read-Only Full-Chain Triage (diagnose)"]
-    Diag["diagnose.engine + diagnose.doctor<br/>trust_env=False · read-only · zero secret echo"] -->|"GET /proxies & /rules"| ProxyCore
+    Diag["diagnose.engine + diagnose.doctor<br/>urllib ProxyHandler({}) · read-only · zero secret echo"] -->|"GET /proxies & /rules"| ProxyCore
     Diag -->|"netstat / ip route"| OSRoutes["Host IPv4 Route Table<br/>(100.64.0.0/10 TUN x Tailscale check)"]
     Diag -->|"--json (schema_version 1.0)"| Agents["Humans & AI Coding Agents"]
   end
@@ -71,7 +71,7 @@ flowchart TB
 2. **Cross-Platform Graceful Degradation**: macOS-specific features (`NSFileCoordinator`, Stash config-folder detection, menu-bar reload, `IP_BOUND_IF`, `netstat -rn -f inet`) are strictly guarded by `sys.platform == "darwin"` with clean Linux equivalents (`os.replace`, `SO_BINDTODEVICE` with `unbound_fallback`, `ip -4 route`) so CI runs green on Ubuntu Linux.
 3. **Safety Over Blind Automation**:
    - The compiler rejects dangling `dialer-proxy` chains, empty groups, or leaked metadata nodes before writing output.
-   - `diagnose` enforces `trust_env = False` and zero write operations so AI coding agents can safely invoke it anytime.
+   - `diagnose` bypasses ambient proxy environment variables via `urllib.request.ProxyHandler({})` and performs zero write operations so AI coding agents can safely invoke it anytime.
    - The failover controller refuses to mutate non-`Selector` groups (`URLTest`, `Fallback`, `GLOBAL`, `PROXY`) and never replays non-idempotent writes after connection teardown.
 4. **Zero-Dependency Runtime Footprint**: Runs on standard Python 3.11+ (`ruamel.yaml`, `PyYAML`, `requests`), serves a pure-HTML/SVG mobile-friendly dashboard without CDNs, and ships a 100%-offline `egress-pilot demo` mode.
 

@@ -146,23 +146,14 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
     )
 
 
-def _sanitize_subscription_for_cli(item: dict) -> dict:
-    clean = dict(item)
-    url = str(clean.pop("subscription_url", "") or "").strip()
-    clean["has_subscription_url"] = bool(url)
-    return clean
-
-
 def _cmd_sync_list(args: argparse.Namespace) -> int:
     store_file = Path(os.path.expanduser(args.store)) if args.store else DEFAULT_STORE_FILE
     raw_dir = Path(os.path.expanduser(args.raw_dir)) if args.raw_dir else DEFAULT_RAW_DIR
-    payload = list_subscriptions_payload(
+    sanitized = list_subscriptions_payload(
         store_file=store_file,
         raw_dir=raw_dir,
         interface_override=args.interface,
     )
-    sanitized = dict(payload)
-    sanitized["subscriptions"] = [_sanitize_subscription_for_cli(s) for s in payload.get("subscriptions", [])]
 
     if args.as_json:
         print(json.dumps(sanitized, ensure_ascii=False, indent=2))
@@ -238,7 +229,8 @@ def _cmd_sync_check(args: argparse.Namespace) -> int:
                 if probe
                 else ""
             )
-            print(f"[{r.get('status')}] {r.get('subscription_id')}: {r.get('message', '')}{diff_txt}{probe_txt}")
+            bind_txt = f" curl={r['curl_bind_mode']}" if r.get("curl_bind_mode") == "unbound_fallback" else ""
+            print(f"[{r.get('status')}] {r.get('subscription_id')}: {r.get('message', '')}{diff_txt}{probe_txt}{bind_txt}")
 
     has_failure = any(r.get("status") in ("fetch_failed", "suspected_expired") for r in results_list)
     return 1 if has_failure else 0

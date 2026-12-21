@@ -89,6 +89,11 @@ docker compose up --build
 # 浏览器打开 http://127.0.0.1:8793
 ```
 
+### 手机端访问看板与安全边界
+
+- 看板默认仅监听本机回环 `127.0.0.1:8793`；若需在手机上使用「Subscriptions」Tab，推荐通过 **Tailscale 私有网络**（如 `tailscale serve` 或绑定到本机 Tailscale IP：`egress-pilot dashboard --host <your-tailscale-ip> --port 8793`）访问，**切勿直接暴露到公网**。
+- 安全兜底：所有写操作（`POST / PUT / DELETE`）强制校验同源 `Origin/Referer` 与 `Content-Type: application/json`，阻断恶意网页跨站触发；`/api/subscriptions*` 响应均自动脱敏，仅返回掩码域名与 `has_subscription_url`，绝不回传含 token 的订阅原文。
+
 ---
 
 ## 核心能力模块（v2.0 五大模块）
@@ -97,7 +102,7 @@ docker compose up --build
 | --- | --- | --- |
 | **配置编译器 (`compiler`)** | `egress-pilot compile --config <yaml> [--dry-run] [--no-reload]` | `ruamel.yaml` AST 无损编译；多上游 `base_groups` 合并 + 全局假节点清扫（防空组保护）+ `region_auto_groups` 地区自动测速组；`maintenance_overrides` 防 Tailscale/STUN 规则回归；macOS iCloud `NSFileCoordinator` 原子落盘与跨机 `copy_to` 容错跳过。 |
 | **TUN-Bypass 订阅引擎 (`sync`)** | `egress-pilot sync list [--json]`<br>`egress-pilot sync check --id <id>\|--all [--dry-run] [--force] [--compiler-config <yaml>] [--json]` | 自动探测物理网卡（跳过 `utun`/`awdl`/fake-ip/Tailscale）；纯 IP DoH + `curl --noproxy '*' --interface --resolve` 绕过 TUN 直连拉取；`IP_BOUND_IF`（macOS）/ `SO_BINDTODEVICE`（Linux，无权限自动降级）实测真实 TCP RTT；连接字段级语义 Diff、四态判定（`updated / unchanged / suspected_expired / fetch_failed`）、`0600` 落盘与并发锁。 |
-| **协议探针与手机端看板 (`probe`)** | `egress-pilot probe --config <yaml> [--once\|--loop\|--status\|--reset]`<br>`egress-pilot dashboard [--subscriptions-file ...] [--compiler-config ...]`<br>`egress-pilot demo [--once]` | 手写 RFC 1928 SOCKS5 握手将异常归因至 `connect / auth / request / data`；双阈值去抖 + Webhook ACK 状态机；零 CDN 自适应深浅色 SVG 看板（含 SLA % / P95 延迟与**手机端友好 Subscriptions Tab**，支持一键检查/应用订阅并联动重编）。 |
+| **协议探针与手机端看板 (`probe`)** | `egress-pilot probe --config <yaml> [--once\|--loop\|--status\|--reset]`<br>`egress-pilot dashboard [--host 127.0.0.1] [--port 8793] [--subscriptions-file ...] [--compiler-config ...]`<br>`egress-pilot demo [--once]` | 手写 RFC 1928 SOCKS5 握手将异常归因至 `connect / auth / request / data`；双阈值去抖 + Webhook ACK 状态机；零 CDN 自适应深浅色 SVG 看板（含 SLA % / P95 延迟与**手机端友好 Subscriptions Tab**，支持一键检查/应用订阅并联动重编；默认仅监听 `127.0.0.1`，写接口校验同源与 `application/json`，API 脱敏不回传订阅原文）。 |
 | **只读全链路分诊 (`diagnose`)** | `egress-pilot diagnose [<domain\|url>] [--doctor] [--json] [--controller <url>] [--proxy <url>] [--config <yaml>]` | 严格只读零副作用（绝不改配置或切节点）、自动绕过代理环境变量直连 Controller、绝不回显 Secret 明文；规则命中还原 + 策略组递归展开 + 代理 vs 直连响应头与耗时对比 + fake-ip 噪音日志过滤；`--doctor` 一键排查 `100.64.0.0/10` TUN 跳过列表压过 Tailscale 路由的冲突。 |
 | **安全故障转移 (`failover`)** | `egress-pilot wrap <git\|gh\|brew> -- ...`<br>`egress-pilot switch` / `status` / `install-shims` | 解析 `git -C`/`-c`/`insteadOf`/`pushRemote` 与 `gh api -f` 隐式 POST；`401/403/429` 立即熔断；写操作建连后禁重放；`flock`（5s 超时）+ 冷却防多终端震荡；结合 `health.json` 优先避开异常节点；`0600` 脱敏诊断落盘。 |
 
@@ -122,14 +127,15 @@ $ egress-pilot diagnose --doctor --config ~/path/to/profile.yaml
   - GitHub [Select]: HK-01
 
 [Doctor: TUN x Tailscale]
-  overall: issue_detected (platform=darwin)
-  route_check: conflict
-    ! Route 100.64.0.0/10 points to gateway=192.168.x.1 via interface=en0
+  status: issue_detected (platform=darwin)
+  route check: conflict
+    - Route 100.64.0.0/10 points to gateway=192.168.x.1 via interface=en0
       (likely injected by proxy TUN skip-list, overriding Tailscale utun/tailscale0).
-  config_check: ok (fake-ip-filter=True, direct_rule=True)
-  recommendations:
-    * Remove 100.64.0.0/10 from your proxy client's TUN skip-proxy / bypass-route list
-      so Tailscale's utun/tailscale0 owns 100.64.0.0/10.
+  config check: ok
+
+[Hints]
+  * Remove 100.64.0.0/10 from your proxy client's TUN skip-proxy / bypass-route list
+    so Tailscale's utun/tailscale0 owns 100.64.0.0/10.
 ```
 
 ### 2. AI Agent 可直接消费的稳定 JSON Schema（`--doctor --json`）
