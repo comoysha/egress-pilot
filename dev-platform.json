@@ -1,0 +1,25 @@
+{
+  "multica_project": "egress-pilot",
+  "base_branch": "main",
+  "merge": {
+    "checks": "bash scripts/dev/checks.sh",
+    "method": "squash",
+    "on_confirmed": "~/dev-platform/tools/merge/gate.py confirm --multica"
+  },
+  "tests": {
+    "runner": "PYTHONPATH=src python3 -m unittest -v {tests}",
+    "pattern": "^tests/test_.*\\.py$"
+  },
+  "not_needed": {
+    "worktree.port_range": "公开 Python CLI 与离线单测项目，无需为每次 worktree 分配独立 Web 测试台端口段",
+    "worktree.setup": "纯 Python 仓库，通过 PYTHONPATH=src 与临时目录隔离测试，无需额外工作目录初始化脚本",
+    "worktree.shared_files": "公开开源仓库，单元测试与 CLI smoke 均不依赖本机真实 .env 或供应商凭据文件",
+    "worktree.data_isolation": "单元测试与 demo 均使用临时目录和合成数据隔离状态，不读写本机真实运行数据",
+    "worktree.teardown": "无常驻测试台进程或副本库，移除 worktree 时无需额外清理",
+    "testbench.up": "CLI 工具与零 CDN 离线看板项目，验收以单测和 CLI smoke 为主，无需在 gate.py prepare 时启动独立 Web 测试台",
+    "release.packages": "开源 Python CLI 工具，不打包桌面或移动端应用安装包",
+    "release.branch_package": "无独立客户端分支测试包，通过本地单测门禁验收",
+    "release.deploy": "本地运行开源工具，无远程服务端自动部署流程",
+    "main.after_sync": "无依赖本仓库主库运行的常驻本机服务，合并同步后无需自动重启"
+  }
+}
